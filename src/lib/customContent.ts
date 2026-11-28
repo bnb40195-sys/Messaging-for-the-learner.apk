@@ -6,6 +6,7 @@ export type SectionKey =
   | 'middle'
   | 'secondary'
   | 'app-topics'
+  | 'centers'
   | 'students'
   | 'level-detail'
   | (string & {});

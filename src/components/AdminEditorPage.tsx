@@ -309,6 +309,14 @@ export const AdminEditorPage: React.FC<AdminEditorPageProps> = ({
         buttons: topicButtons,
       },
       {
+        key: 'centers',
+        label: 'المراكز الولائية',
+        category: 'main',
+        defaultTitle: 'عناوين وأرقام هواتف المراكز الولائية',
+        defaultSubtitle: '',
+        buttons: [],
+      },
+      {
         key: 'students',
         label: 'الطلاب المسجلون',
         category: 'main',
@@ -1278,6 +1286,7 @@ export const AdminEditorPage: React.FC<AdminEditorPageProps> = ({
                         <option value="platforms">الأرضيات التعليمية (المعلام)</option>
                         <option value="documents">سحب الوثائق</option>
                         <option value="homework">الفرض الإلكتروني الرسمي</option>
+                        <option value="centers">المراكز الولائية</option>
                         <option value="students">الطلاب المسجلون</option>
                       </select>
                     )}

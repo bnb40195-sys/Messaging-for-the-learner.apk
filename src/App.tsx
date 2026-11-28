@@ -25,6 +25,7 @@ import { DocumentsPage } from './components/DocumentsPage';
 import { HomeworkPage } from './components/HomeworkPage';
 import { PlatformsPage } from './components/PlatformsPage';
 import { AppTopicsPage } from './components/AppTopicsPage';
+import { RegionalCentersPage } from './components/RegionalCentersPage';
 import { PdfViewerModal } from './components/PdfViewerModal';
 import { StudentsDirectoryPage } from './components/StudentsDirectoryPage';
 import { MiddleSchoolPage } from './components/MiddleSchoolPage';
@@ -127,6 +128,7 @@ type ScreenView =
   | 'homework'
   | 'platforms'
   | 'app-topics'
+  | 'centers'
   | 'students'
   | 'middle'
   | 'secondary'
@@ -478,6 +480,21 @@ export default function App() {
           localStorage.setItem('onefd_app_topics_seeded', '1');
         }
 
+        const seededCenters = localStorage.getItem('onefd_centers_seeded');
+        if (
+          !seededCenters &&
+          !next.some((s) => s.id === 'centers' || s.targetValue === 'centers')
+        ) {
+          const centersDef = DEFAULT_SECTIONS.find((s) => s.id === 'centers');
+          if (centersDef) {
+            next.push(centersDef);
+            modified = true;
+          }
+        }
+        if (!seededCenters) {
+          localStorage.setItem('onefd_centers_seeded', '1');
+        }
+
         if (
           modified ||
           next.some((s, i) => s.color !== parsed[i]?.color || s.desc !== parsed[i]?.desc)
@@ -487,6 +504,7 @@ export default function App() {
         return next.length > 0 ? next : DEFAULT_SECTIONS;
       }
       localStorage.setItem('onefd_app_topics_seeded', '1');
+      localStorage.setItem('onefd_centers_seeded', '1');
       return DEFAULT_SECTIONS;
     } catch {
       return DEFAULT_SECTIONS;
@@ -2219,6 +2237,15 @@ export default function App() {
               onOpenSite={handleOpenExternalSite}
               onShowInfo={(title, content) => setInfoModal({ title, content })}
               customization={getSectionCustomization('app-topics')}
+            />
+          )}
+
+          {currentView === 'centers' && (
+            <RegionalCentersPage
+              onBack={() => setCurrentView('home')}
+              onOpenSite={handleOpenExternalSite}
+              onShowInfo={(title, content) => setInfoModal({ title, content })}
+              customization={getSectionCustomization('centers')}
             />
           )}
 

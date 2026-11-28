@@ -15,7 +15,8 @@ export interface AppSectionItem {
     | 'laptop'
     | 'globe'
     | 'star'
-    | 'award';
+    | 'award'
+    | 'map-pin';
   color: string;
 }
 
@@ -74,6 +75,15 @@ export const DEFAULT_SECTIONS: AppSectionItem[] = [
     targetValue: 'homework',
     iconName: 'laptop',
     color: 'from-slate-700 to-slate-900',
+  },
+  {
+    id: 'centers',
+    label: 'المراكز الولائية',
+    desc: 'عناوين وأرقام هواتف وفاكس المراكز الولائية والولايات التابعة',
+    targetType: 'view',
+    targetValue: 'centers',
+    iconName: 'map-pin',
+    color: 'from-cyan-600 to-blue-700',
   },
 ];
 
