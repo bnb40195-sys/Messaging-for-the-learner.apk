@@ -1,17 +1,19 @@
 import React from 'react';
-import { ShieldAlert, ExternalLink, CheckCircle2, Calendar } from 'lucide-react';
-import type { LiveAnnouncement } from '../lib/firebase';
+import { ShieldAlert, ExternalLink, CheckCircle2, Calendar, Navigation } from 'lucide-react';
+import { getAnnouncementLinks, type LiveAnnouncement } from '../lib/firebase';
 
 interface StrictAlertModalProps {
   announcement: LiveAnnouncement | null;
   onAcknowledge: (id: string) => void;
   onOpenSite: (url: string) => void;
+  onNavigateToSection?: (sectionKey: string) => void;
 }
 
 export const StrictAlertModal: React.FC<StrictAlertModalProps> = ({
   announcement,
   onAcknowledge,
   onOpenSite,
+  onNavigateToSection,
 }) => {
   if (!announcement) return null;
 
@@ -56,9 +58,16 @@ export const StrictAlertModal: React.FC<StrictAlertModalProps> = ({
 
         {/* Body */}
         <div className="p-5 sm:p-6 space-y-4">
-          <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-400">
-            <Calendar className="w-3.5 h-3.5 text-red-500" />
-            <span>{formatDate(announcement.createdAt)}</span>
+          <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-slate-400">
+            <div className="flex items-center gap-1.5">
+              <Calendar className="w-3.5 h-3.5 text-red-500" />
+              <span>{formatDate(announcement.createdAt)}</span>
+            </div>
+            {((announcement.notifyVersion || 1) > 1 || Boolean(announcement.updatedAtMs)) && (
+              <span className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 text-[10px] font-black">
+                إشعار محدّث
+              </span>
+            )}
           </div>
 
           <h4 className="text-base sm:text-lg font-black text-slate-900 dark:text-white leading-snug">
@@ -72,15 +81,56 @@ export const StrictAlertModal: React.FC<StrictAlertModalProps> = ({
           </div>
 
           <div className="space-y-2.5 pt-1">
-            {announcement.targetUrl && (
+            {announcement.targetSection && onNavigateToSection && (
               <button
-                onClick={() => onOpenSite(announcement.targetUrl!)}
-                className="w-full py-2.5 px-4 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                type="button"
+                onClick={() => {
+                  onNavigateToSection(announcement.targetSection!);
+                  onAcknowledge(announcement.id);
+                }}
+                className="w-full py-2.5 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:opacity-95 text-white font-extrabold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
-                <span>فتح الرابط الرسمي المرفق</span>
-                <ExternalLink className="w-4 h-4" />
+                <Navigation className="w-4 h-4 shrink-0" />
+                <span className="truncate">
+                  الانتقال إلى قسم: {announcement.targetSectionLabel || 'فتح القسم المخصص'}
+                </span>
               </button>
             )}
+
+            {(() => {
+              const itemLinks = getAnnouncementLinks(announcement);
+              if (itemLinks.length === 0) return null;
+              return (
+                <div className="space-y-2">
+                  {itemLinks.map((link, idx) => {
+                    let fallbackText =
+                      itemLinks.length === 1
+                        ? 'فتح الرابط الرسمي المرفق'
+                        : `فتح الرابط المرفق ${idx + 1}`;
+                    if (!link.label) {
+                      try {
+                        const host = new URL(link.url).hostname.replace(/^www\./, '');
+                        if (host) fallbackText = `فتح: ${host}`;
+                      } catch {
+                        // Keep default Arabic label
+                      }
+                    }
+                    return (
+                      <button
+                        key={`${announcement.id}-strict-link-${idx}`}
+                        type="button"
+                        onClick={() => onOpenSite(link.url)}
+                        className="w-full py-2.5 px-4 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                        title={link.url}
+                      >
+                        <span className="truncate">{link.label || fallbackText}</span>
+                        <ExternalLink className="w-4 h-4 shrink-0" />
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })()}
 
             <button
               onClick={() => onAcknowledge(announcement.id)}

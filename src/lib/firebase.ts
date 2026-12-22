@@ -10,6 +10,7 @@ import {
   setDoc,
   updateDoc,
   deleteDoc,
+  deleteField,
   getDocFromServer,
   onSnapshot,
   query,
@@ -106,6 +107,115 @@ testConnection();
 
 export type AnnouncementPriority = 'normal' | 'strict';
 
+export interface AnnouncementLink {
+  label?: string;
+  url: string;
+}
+
+export const MAX_ANNOUNCEMENT_LINKS = 25;
+
+export function normalizeSafeUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  // Reject dangerous schemes
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.startsWith('javascript:') ||
+    lower.startsWith('data:') ||
+    lower.startsWith('vbscript:')
+  ) {
+    return null;
+  }
+
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    if (!parsed.hostname || !parsed.hostname.includes('.')) {
+      return null;
+    }
+    return parsed.toString().slice(0, 300);
+  } catch {
+    return null;
+  }
+}
+
+export function extractUrlsFromText(raw: string): string[] {
+  if (!raw || !raw.trim()) return [];
+  const tokens = raw
+    .split(/[\s,;\n\r]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const token of tokens) {
+    const cleaned = token.replace(/^[(\["'<]+|[)\]"'>.,;:!?]+$/g, '');
+    const normalized = normalizeSafeUrl(cleaned);
+    if (normalized && !seen.has(normalized) && result.length < MAX_ANNOUNCEMENT_LINKS) {
+      seen.add(normalized);
+      result.push(normalized);
+    }
+  }
+  return result;
+}
+
+export function buildNotificationTargetUrl(options?: {
+  targetSection?: string;
+  targetUrl?: string;
+}): string {
+  const section = options?.targetSection?.trim();
+  if (section) {
+    return `/?openSection=${encodeURIComponent(section)}`;
+  }
+  const url = options?.targetUrl?.trim();
+  if (url) {
+    return normalizeSafeUrl(url) || '/';
+  }
+  return '/';
+}
+
+export function sanitizeAnnouncementLinks(
+  rawLinks?: AnnouncementLink[],
+  fallbackUrl?: string
+): AnnouncementLink[] {
+  const result: AnnouncementLink[] = [];
+  const seen = new Set<string>();
+
+  const pushLink = (urlRaw: string, labelRaw?: string) => {
+    const safeUrl = normalizeSafeUrl(urlRaw);
+    if (!safeUrl || seen.has(safeUrl) || result.length >= MAX_ANNOUNCEMENT_LINKS) {
+      return;
+    }
+    seen.add(safeUrl);
+    const cleanLabel = labelRaw?.trim().slice(0, 80);
+    result.push(cleanLabel ? { label: cleanLabel, url: safeUrl } : { url: safeUrl });
+  };
+
+  if (Array.isArray(rawLinks)) {
+    for (const item of rawLinks) {
+      if (item && typeof item.url === 'string') {
+        pushLink(item.url, typeof item.label === 'string' ? item.label : undefined);
+      }
+    }
+  }
+
+  if (result.length === 0 && typeof fallbackUrl === 'string' && fallbackUrl.trim()) {
+    pushLink(fallbackUrl);
+  }
+
+  return result;
+}
+
+export function getAnnouncementLinks(item: {
+  targetUrl?: string;
+  links?: AnnouncementLink[];
+}): AnnouncementLink[] {
+  return sanitizeAnnouncementLinks(item.links, item.targetUrl);
+}
+
 export interface LiveAnnouncement {
   id: string;
   title: string;
@@ -113,9 +223,15 @@ export interface LiveAnnouncement {
   tag: string;
   priority: AnnouncementPriority;
   targetUrl?: string;
+  links?: AnnouncementLink[];
+  targetSection?: string;
+  targetSectionLabel?: string;
+  notifyVersion?: number;
   authorId: string;
   createdAt: Timestamp | null;
   createdAtMs?: number;
+  updatedAt?: Timestamp | null;
+  updatedAtMs?: number;
 }
 
 export function subscribeToAnnouncements(
@@ -131,15 +247,32 @@ export function subscribeToAnnouncements(
       const items: LiveAnnouncement[] = snapshot.docs.map((d) => {
         const data = d.data();
         const rawPriority = data.priority === 'strict' || data.tag === 'إشعار صارم' ? 'strict' : 'normal';
+        const rawLinks = Array.isArray(data.links)
+          ? (data.links as AnnouncementLink[])
+          : undefined;
+        const targetUrl = data.targetUrl ? String(data.targetUrl) : undefined;
+        const links = sanitizeAnnouncementLinks(rawLinks, targetUrl);
+        const updatedTs = (data.updatedAt as Timestamp) || null;
         return {
           id: d.id,
           title: String(data.title || ''),
           body: String(data.body || ''),
           tag: String(data.tag || 'تنبيه'),
           priority: rawPriority,
-          targetUrl: data.targetUrl ? String(data.targetUrl) : undefined,
+          targetUrl: targetUrl || links[0]?.url,
+          links: links.length > 0 ? links : undefined,
+          targetSection: data.targetSection ? String(data.targetSection).slice(0, 80) : undefined,
+          targetSectionLabel: data.targetSectionLabel
+            ? String(data.targetSectionLabel).slice(0, 80)
+            : undefined,
+          notifyVersion:
+            typeof data.notifyVersion === 'number' && data.notifyVersion >= 1
+              ? Math.floor(data.notifyVersion)
+              : 1,
           authorId: String(data.authorId || ''),
           createdAt: (data.createdAt as Timestamp) || null,
+          updatedAt: updatedTs,
+          updatedAtMs: updatedTs?.toMillis?.() ?? undefined,
         };
       });
       onData(items);
@@ -160,6 +293,9 @@ export async function publishAnnouncement(payload: {
   tag: string;
   priority?: AnnouncementPriority;
   targetUrl?: string;
+  links?: AnnouncementLink[];
+  targetSection?: string;
+  targetSectionLabel?: string;
 }) {
   const user = auth.currentUser;
   if (!user) {
@@ -170,7 +306,10 @@ export async function publishAnnouncement(payload: {
   const body = payload.body.trim().slice(0, 500);
   const tag = payload.tag.trim().slice(0, 40) || 'هام';
   const priority: AnnouncementPriority = payload.priority === 'strict' ? 'strict' : 'normal';
-  const targetUrl = payload.targetUrl?.trim().slice(0, 300);
+  const sanitizedLinks = sanitizeAnnouncementLinks(payload.links, payload.targetUrl);
+  const targetUrl = sanitizedLinks[0]?.url;
+  const targetSection = payload.targetSection?.trim().slice(0, 80);
+  const targetSectionLabel = payload.targetSectionLabel?.trim().slice(0, 80);
 
   if (title.length < 2 || body.length < 2) {
     throw new Error('يرجى إدخال عنوان ومحتوى صالحين للإشعار.');
@@ -184,12 +323,25 @@ export async function publishAnnouncement(payload: {
     body,
     tag,
     priority,
+    notifyVersion: 1,
     authorId: user.uid,
     createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
   };
 
   if (targetUrl) {
     docData.targetUrl = targetUrl;
+  }
+  if (sanitizedLinks.length > 0) {
+    docData.links = sanitizedLinks.map((l) =>
+      l.label ? { label: l.label, url: l.url } : { url: l.url }
+    );
+  }
+  if (targetSection) {
+    docData.targetSection = targetSection;
+    if (targetSectionLabel) {
+      docData.targetSectionLabel = targetSectionLabel;
+    }
   }
 
   try {
@@ -197,6 +349,67 @@ export async function publishAnnouncement(payload: {
     return announcementId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateAnnouncement(
+  announcementId: string,
+  payload: {
+    title: string;
+    body: string;
+    tag: string;
+    priority?: AnnouncementPriority;
+    targetUrl?: string;
+    links?: AnnouncementLink[];
+    targetSection?: string;
+    targetSectionLabel?: string;
+    currentNotifyVersion?: number;
+    reNotify?: boolean;
+  }
+) {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('يجب تسجيل الدخول بحساب المشرف أولاً.');
+  }
+
+  const cleanId = announcementId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  const title = payload.title.trim().slice(0, 140);
+  const body = payload.body.trim().slice(0, 500);
+  const tag = payload.tag.trim().slice(0, 40) || 'هام';
+  const priority: AnnouncementPriority = payload.priority === 'strict' ? 'strict' : 'normal';
+  const sanitizedLinks = sanitizeAnnouncementLinks(payload.links, payload.targetUrl);
+  const targetUrl = sanitizedLinks[0]?.url;
+  const targetSection = payload.targetSection?.trim().slice(0, 80);
+  const targetSectionLabel = payload.targetSectionLabel?.trim().slice(0, 80);
+  const baseVersion = Math.max(1, Math.floor(payload.currentNotifyVersion || 1));
+  const nextVersion = payload.reNotify ? Math.min(1000000, baseVersion + 1) : baseVersion;
+
+  if (title.length < 2 || body.length < 2) {
+    throw new Error('يرجى إدخال عنوان ومحتوى صالحين للإشعار.');
+  }
+
+  const path = `announcements/${cleanId}`;
+  const updateData: Record<string, unknown> = {
+    title,
+    body,
+    tag,
+    priority,
+    notifyVersion: nextVersion,
+    updatedAt: serverTimestamp(),
+    targetUrl: targetUrl ? targetUrl : deleteField(),
+    links:
+      sanitizedLinks.length > 0
+        ? sanitizedLinks.map((l) => (l.label ? { label: l.label, url: l.url } : { url: l.url }))
+        : deleteField(),
+    targetSection: targetSection ? targetSection : deleteField(),
+    targetSectionLabel: targetSection && targetSectionLabel ? targetSectionLabel : deleteField(),
+  };
+
+  try {
+    await updateDoc(doc(db, 'announcements', cleanId), updateData);
+    return { id: cleanId, notifyVersion: nextVersion };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 

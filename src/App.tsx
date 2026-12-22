@@ -46,8 +46,11 @@ import {
   signOutUser,
   subscribeToAnnouncements,
   removeAnnouncement,
+  AnnouncementLink,
   AnnouncementPriority,
   LiveAnnouncement,
+  buildNotificationTargetUrl,
+  normalizeSafeUrl,
   triggerLocalPushNotification,
   playAlertChime,
   initFirebaseMessaging,
@@ -629,18 +632,37 @@ export default function App() {
     title: string;
     body: string;
     tag: string;
+    targetSection?: string;
+    targetSectionLabel?: string;
+    targetUrl?: string;
   } | null>(null);
   const liveToastTimerRef = useRef<number | null>(null);
-  const seenAnnouncementIdsRef = useRef<Set<string> | null>(null);
+  const seenAnnouncementVersionsRef = useRef<Map<string, number> | null>(null);
 
-  const showLiveToast = (title: string, body: string, tag = 'تنبيه فوري') => {
-    setLiveToast({ title, body, tag });
+  const showLiveToast = (
+    title: string,
+    body: string,
+    tag = 'تنبيه فوري',
+    options?: {
+      targetSection?: string;
+      targetSectionLabel?: string;
+      targetUrl?: string;
+    }
+  ) => {
+    setLiveToast({
+      title,
+      body,
+      tag,
+      targetSection: options?.targetSection,
+      targetSectionLabel: options?.targetSectionLabel,
+      targetUrl: options?.targetUrl,
+    });
     if (liveToastTimerRef.current) {
       window.clearTimeout(liveToastTimerRef.current);
     }
     liveToastTimerRef.current = window.setTimeout(() => {
       setLiveToast(null);
-    }, 7000);
+    }, 9000);
   };
 
   const handleInAppAlertsChange = (enabled: boolean) => {
@@ -676,14 +698,22 @@ export default function App() {
     });
   }, [cloudAnnouncements, localAnnouncements]);
 
+  const getStrictAckKey = (item: LiveAnnouncement) => {
+    const version = item.notifyVersion || 1;
+    return version > 1 ? `${item.id}@${version}` : item.id;
+  };
+
   const pendingStrictAnnouncement =
-    announcements.find((item) => item.priority === 'strict' && !ackStrictIds.includes(item.id)) ||
-    null;
+    announcements.find(
+      (item) => item.priority === 'strict' && !ackStrictIds.includes(getStrictAckKey(item))
+    ) || null;
 
   const handleAcknowledgeStrict = (id: string) => {
+    const target = announcements.find((item) => item.id === id);
+    const ackKey = target ? getStrictAckKey(target) : id;
     setAckStrictIds((prev) => {
-      if (prev.includes(id)) return prev;
-      const next = [...prev, id];
+      if (prev.includes(ackKey)) return prev;
+      const next = [...prev, ackKey];
       try {
         localStorage.setItem('onefd_ack_strict_ids', JSON.stringify(next));
       } catch {
@@ -753,21 +783,36 @@ export default function App() {
       (items) => {
         setCloudAnnouncements(items);
 
-        if (seenAnnouncementIdsRef.current === null) {
-          seenAnnouncementIdsRef.current = new Set(items.map((item) => item.id));
+        if (seenAnnouncementVersionsRef.current === null) {
+          const initialMap = new Map<string, number>();
+          items.forEach((item) => initialMap.set(item.id, item.notifyVersion || 1));
+          seenAnnouncementVersionsRef.current = initialMap;
           return;
         }
 
-        const newItems = items.filter((item) => !seenAnnouncementIdsRef.current!.has(item.id));
-        newItems.forEach((item) => seenAnnouncementIdsRef.current!.add(item.id));
+        const triggeredItems = items.filter((item) => {
+          const prevVersion = seenAnnouncementVersionsRef.current!.get(item.id);
+          const nextVersion = item.notifyVersion || 1;
+          return prevVersion === undefined || nextVersion > prevVersion;
+        });
 
-        if (newItems.length > 0) {
-          const newest = newItems[0];
+        items.forEach((item) => {
+          seenAnnouncementVersionsRef.current!.set(item.id, item.notifyVersion || 1);
+        });
+
+        if (triggeredItems.length > 0) {
+          const newest = triggeredItems[0];
           const isStrict = newest.priority === 'strict';
+          const isUpdated = (newest.notifyVersion || 1) > 1;
+          const displayTitle = isUpdated ? `تحديث: ${newest.title}` : newest.title;
           if (inAppAlertsRef.current) {
             playAlertChime(isStrict);
             if (!isStrict) {
-              showLiveToast(newest.title, newest.body, newest.tag);
+              showLiveToast(displayTitle, newest.body, newest.tag, {
+                targetSection: newest.targetSection,
+                targetSectionLabel: newest.targetSectionLabel,
+                targetUrl: newest.targetUrl,
+              });
             }
           }
           if (
@@ -775,10 +820,14 @@ export default function App() {
             'Notification' in window &&
             Notification.permission === 'granted'
           ) {
+            const clickUrl = buildNotificationTargetUrl({
+              targetSection: newest.targetSection,
+              targetUrl: newest.targetUrl,
+            });
             triggerLocalPushNotification(
-              isStrict ? `🚨 إشعار صارم: ${newest.title}` : newest.title,
+              isStrict ? `🚨 إشعار صارم: ${displayTitle}` : displayTitle,
               newest.body,
-              newest.targetUrl,
+              clickUrl,
               isStrict
             );
           }
@@ -803,8 +852,7 @@ export default function App() {
       'Notification' in window &&
       Notification.permission === 'granted'
     ) {
-      const savedVapid = localStorage.getItem('onefd_vapid_key') || undefined;
-      initFirebaseMessaging(savedVapid);
+      initFirebaseMessaging();
     }
 
     return () => {
@@ -1227,6 +1275,82 @@ export default function App() {
     }
   };
 
+  const handleNavigateToAnnouncementSection = (sectionKey: string) => {
+    const clean = sectionKey.trim();
+    if (!clean) return;
+
+    setIsNotificationsOpen(false);
+    setLiveToast(null);
+
+    if (clean.startsWith('section:')) {
+      const targetId = clean.slice('section:'.length);
+      const found = sections.find((s) => s.id === targetId);
+      if (found) {
+        handleSelectSection(found);
+      } else {
+        setCurrentView('home');
+      }
+      return;
+    }
+
+    const viewKey = clean.startsWith('view:') ? clean.slice('view:'.length) : clean;
+    if (viewKey === '1as') {
+      setSelectedLevel(SECONDARY_LEVELS[0]);
+      setCurrentView('level-detail');
+      return;
+    }
+    if (viewKey === '2as') {
+      setSelectedLevel(SECONDARY_LEVELS[1]);
+      setCurrentView('level-detail');
+      return;
+    }
+    if (viewKey === '3as') {
+      setSelectedLevel(SECONDARY_LEVELS[2]);
+      setCurrentView('level-detail');
+      return;
+    }
+
+    const validViews: ScreenView[] = [
+      'home',
+      'registration',
+      'documents',
+      'homework',
+      'platforms',
+      'app-topics',
+      'centers',
+      'students',
+      'middle',
+      'secondary',
+    ];
+    if (validViews.includes(viewKey as ScreenView)) {
+      setCurrentView(viewKey as ScreenView);
+      return;
+    }
+
+    const fallbackSec = sections.find((s) => s.id === clean || s.targetValue === clean);
+    if (fallbackSec) {
+      handleSelectSection(fallbackSec);
+    }
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const openSection = params.get('openSection');
+      if (openSection) {
+        handleNavigateToAnnouncementSection(openSection);
+        params.delete('openSection');
+        const nextQuery = params.toString();
+        const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+      }
+    } catch {
+      // Ignore URL parse errors
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handleToggleShowInlineAdminTools = (show: boolean) => {
     setShowInlineAdminTools(show);
     saveShowInlineAdminTools(show);
@@ -1514,6 +1638,9 @@ export default function App() {
     tag: string;
     priority: AnnouncementPriority;
     targetUrl?: string;
+    links?: AnnouncementLink[];
+    targetSection?: string;
+    targetSectionLabel?: string;
     authorEmail: string;
   }) => {
     const newItem: LiveAnnouncement = {
@@ -1522,13 +1649,59 @@ export default function App() {
       body: payload.body.slice(0, 500),
       tag: payload.tag.slice(0, 40) || 'هام جداً',
       priority: payload.priority,
-      targetUrl: payload.targetUrl,
+      targetUrl: payload.targetUrl || payload.links?.[0]?.url,
+      links: payload.links && payload.links.length > 0 ? payload.links : undefined,
+      targetSection: payload.targetSection,
+      targetSectionLabel: payload.targetSectionLabel,
+      notifyVersion: 1,
       authorId: payload.authorEmail,
       createdAt: null,
       createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
     };
     setLocalAnnouncements((prev) => {
       const next = [newItem, ...prev].slice(0, 30);
+      try {
+        localStorage.setItem('onefd_local_announcements', JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const handleUpdateLocalAnnouncement = (
+    id: string,
+    payload: {
+      title: string;
+      body: string;
+      tag: string;
+      priority: AnnouncementPriority;
+      targetUrl?: string;
+      links?: AnnouncementLink[];
+      targetSection?: string;
+      targetSectionLabel?: string;
+      reNotify?: boolean;
+    }
+  ) => {
+    setLocalAnnouncements((prev) => {
+      const next = prev.map((item) => {
+        if (item.id !== id) return item;
+        const baseVersion = item.notifyVersion || 1;
+        return {
+          ...item,
+          title: payload.title.slice(0, 140),
+          body: payload.body.slice(0, 500),
+          tag: payload.tag.slice(0, 40) || 'هام جداً',
+          priority: payload.priority,
+          targetUrl: payload.targetUrl || payload.links?.[0]?.url,
+          links: payload.links && payload.links.length > 0 ? payload.links : undefined,
+          targetSection: payload.targetSection,
+          targetSectionLabel: payload.targetSectionLabel,
+          notifyVersion: payload.reNotify ? baseVersion + 1 : baseVersion,
+          updatedAtMs: Date.now(),
+        };
+      });
       try {
         localStorage.setItem('onefd_local_announcements', JSON.stringify(next));
       } catch {
@@ -1589,7 +1762,9 @@ export default function App() {
   const t = TRANSLATIONS[currentLanguage];
 
   const handleOpenExternalSite = (url: string) => {
-    window.open(url, '_blank', 'noopener,noreferrer');
+    const safeUrl = normalizeSafeUrl(url);
+    if (!safeUrl) return;
+    window.open(safeUrl, '_blank', 'noopener,noreferrer');
   };
 
   const handleSelectLevelFromPlatforms = (levelKey: 'middle' | '1as' | '2as' | '3as') => {
@@ -2394,6 +2569,7 @@ export default function App() {
         announcement={activeEmail ? pendingStrictAnnouncement : null}
         onAcknowledge={handleAcknowledgeStrict}
         onOpenSite={handleOpenExternalSite}
+        onNavigateToSection={handleNavigateToAnnouncementSection}
       />
 
       {/* In-App Email Picker Entry Gate & Account Modal */}
@@ -2550,8 +2726,11 @@ export default function App() {
           )
         }
         onOpenSite={handleOpenExternalSite}
+        sections={sections}
+        onNavigateToSection={handleNavigateToAnnouncementSection}
         onSignOut={handleSignOutAll}
         onPublishLocalAnnouncement={handlePublishLocalAnnouncement}
+        onUpdateLocalAnnouncement={handleUpdateLocalAnnouncement}
         onDeleteAnnouncement={handleDeleteAnnouncement}
         localAdminEmails={localAdminEmails}
         onAddLocalAdminEmail={handleAddLocalAdminEmail}
@@ -2684,7 +2863,18 @@ export default function App() {
 
       {/* Floating In-App Live Notification Toast */}
       {liveToast && (
-        <div className="fixed top-4 left-4 right-4 sm:left-auto sm:max-w-sm z-[60] rounded-2xl bg-slate-900/95 text-white border border-blue-500/40 shadow-2xl p-3.5 flex items-start gap-3 animate-fadeIn backdrop-blur-md">
+        <div
+          onClick={() => {
+            if (liveToast.targetSection) {
+              handleNavigateToAnnouncementSection(liveToast.targetSection);
+            } else {
+              setIsNotificationsOpen(true);
+              setNotificationTab('inbox');
+              setLiveToast(null);
+            }
+          }}
+          className="fixed top-4 left-4 right-4 sm:left-auto sm:max-w-sm z-[60] rounded-2xl bg-slate-900/95 text-white border border-blue-500/40 shadow-2xl p-3.5 flex items-start gap-3 animate-fadeIn backdrop-blur-md cursor-pointer hover:border-blue-400/70 transition-colors"
+        >
           <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
             <Bell className="w-4 h-4" />
           </div>
@@ -2694,10 +2884,18 @@ export default function App() {
             </span>
             <h4 className="text-xs font-black text-white truncate">{liveToast.title}</h4>
             <p className="text-[11px] text-slate-300 mt-0.5 line-clamp-2">{liveToast.body}</p>
+            {liveToast.targetSection && (
+              <span className="inline-block mt-1.5 text-[10px] font-extrabold text-emerald-300">
+                اضغط للانتقال إلى: {liveToast.targetSectionLabel || 'القسم المخصص'}
+              </span>
+            )}
           </div>
           <button
             type="button"
-            onClick={() => setLiveToast(null)}
+            onClick={(e) => {
+              e.stopPropagation();
+              setLiveToast(null);
+            }}
             className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center shrink-0 cursor-pointer"
             aria-label="إغلاق"
           >

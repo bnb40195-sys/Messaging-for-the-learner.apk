@@ -51,16 +51,46 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isValidAnnouncementLink(link) {
+      return link is map
+        && link.keys().hasAll(['url'])
+        && link.keys().hasOnly(['label', 'url'])
+        && link.url is string && link.url.size() >= 1 && link.url.size() <= 300
+        && (!('label' in link) || (link.label is string && link.label.size() <= 80));
+    }
+
     function isValidAnnouncement(data) {
       return data.keys().hasAll(['title', 'body', 'tag', 'authorId', 'createdAt'])
-        && data.keys().hasOnly(['title', 'body', 'tag', 'targetUrl', 'priority', 'authorId', 'createdAt'])
+        && data.keys().hasOnly([
+          'title',
+          'body',
+          'tag',
+          'targetUrl',
+          'links',
+          'targetSection',
+          'targetSectionLabel',
+          'priority',
+          'notifyVersion',
+          'authorId',
+          'createdAt',
+          'updatedAt'
+        ])
         && data.title is string && data.title.size() >= 2 && data.title.size() <= 140
         && data.body is string && data.body.size() >= 2 && data.body.size() <= 500
         && data.tag is string && data.tag.size() >= 1 && data.tag.size() <= 40
         && (!('targetUrl' in data) || (data.targetUrl is string && data.targetUrl.size() <= 300))
+        && (!('links' in data) || (
+          data.links is list
+          && data.links.size() <= 25
+          && (data.links.size() == 0 || isValidAnnouncementLink(data.links[0]))
+        ))
+        && (!('targetSection' in data) || (data.targetSection is string && data.targetSection.size() >= 1 && data.targetSection.size() <= 80))
+        && (!('targetSectionLabel' in data) || (data.targetSectionLabel is string && data.targetSectionLabel.size() >= 1 && data.targetSectionLabel.size() <= 80))
         && (!('priority' in data) || (data.priority is string && data.priority.size() <= 20 && data.priority in ['normal', 'strict']))
+        && (!('notifyVersion' in data) || (data.notifyVersion is int && data.notifyVersion >= 1 && data.notifyVersion <= 1000000))
         && data.authorId is string && isValidId(data.authorId)
-        && data.createdAt is timestamp;
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
     function isValidPushSubscription(data) {
@@ -101,13 +131,26 @@ service cloud.firestore {
         && isValidId(announcementId)
         && isValidAnnouncement(incoming())
         && incoming().authorId == request.auth.uid
-        && incoming().createdAt == request.time;
+        && incoming().createdAt == request.time
+        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
       allow update: if isAdmin()
         && isValidId(announcementId)
         && isValidAnnouncement(incoming())
         && incoming().authorId == existing().authorId
         && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'tag', 'targetUrl', 'priority']);
+        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'body',
+          'tag',
+          'targetUrl',
+          'links',
+          'targetSection',
+          'targetSectionLabel',
+          'priority',
+          'notifyVersion',
+          'updatedAt'
+        ]);
       allow delete: if isAdmin() && isValidId(announcementId);
     }
 
