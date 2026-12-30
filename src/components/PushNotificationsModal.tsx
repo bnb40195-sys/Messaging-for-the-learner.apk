@@ -173,7 +173,6 @@ export const PushNotificationsModal: React.FC<PushNotificationsModalProps> = ({
   const sectionOptions = React.useMemo(() => {
     const builtIn: Array<{ key: string; label: string; group: string }> = [
       { key: 'view:home', label: 'الواجهة الرئيسية', group: 'الأقسام الأساسية' },
-      { key: 'view:app-topics', label: 'مواضيع وأسئلة التطبيق', group: 'الأقسام الأساسية' },
       { key: 'view:platforms', label: 'الأرضيات التعليمية (المعلام)', group: 'الأقسام الأساسية' },
       { key: 'view:middle', label: 'معلام التعليم المتوسط', group: 'المستويات التعليمية' },
       { key: 'view:secondary', label: 'معلام التعليم الثانوي', group: 'المستويات التعليمية' },
@@ -182,6 +181,8 @@ export const PushNotificationsModal: React.FC<PushNotificationsModalProps> = ({
       { key: 'view:3as', label: 'الثالثة ثانوي (3AS - البكالوريا)', group: 'المستويات التعليمية' },
       { key: 'view:documents', label: 'سحب الوثائق وإعادة الطبع', group: 'الخدمات' },
       { key: 'view:homework', label: 'الفرض الإلكتروني الرسمي', group: 'الخدمات' },
+      { key: 'view:app-topics', label: 'مواضيع وأسئلة التطبيق', group: 'الأقسام الأساسية' },
+      { key: 'view:chat', label: 'دردشة الطلاب', group: 'الخدمات' },
       { key: 'view:centers', label: 'المراكز الولائية', group: 'الخدمات' },
       { key: 'view:students', label: 'دليل الطلاب المسجلين', group: 'الخدمات' },
     ];

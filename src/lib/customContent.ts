@@ -5,19 +5,37 @@ export type SectionKey =
   | 'homework'
   | 'middle'
   | 'secondary'
-  | 'app-topics'
   | 'centers'
   | 'students'
+  | 'app-topics'
+  | 'chat'
   | 'level-detail'
   | (string & {});
+
+export type SectionAccentColor = 'blue' | 'emerald' | 'amber' | 'rose' | 'slate';
+
+export type CustomSectionEntryType =
+  | 'url'
+  | 'text'
+  | 'image'
+  | 'section'
+  | 'file'
+  | 'phone';
+
+export interface InternalSectionOption {
+  key: string;
+  label: string;
+  group?: string;
+}
 
 export interface ButtonOverride {
   label?: string;
   subtitle?: string;
-  actionType?: 'default' | 'url' | 'text';
+  actionType?: 'default' | 'url' | 'text' | 'section';
   url?: string;
   textTitle?: string;
   textBody?: string;
+  sectionTarget?: string;
   hidden?: boolean;
 }
 
@@ -26,12 +44,15 @@ export type ButtonOrdersMap = Record<string, string[]>;
 
 export interface CustomSectionEntry {
   id: string;
-  type: 'url' | 'text' | 'image';
+  type: CustomSectionEntryType;
   title: string;
   subtitle?: string;
   url?: string;
   textBody?: string;
   imageUrl?: string;
+  sectionTarget?: string;
+  phoneNumber?: string;
+  accentColor?: SectionAccentColor;
   displayMode?: 'card' | 'button';
 }
 
@@ -169,10 +190,31 @@ export function sortItemsByOrder<T>(
 export function normalizeExternalUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+  if (/^(javascript|data|vbscript|file):/i.test(trimmed)) {
+    return '';
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
     return trimmed;
   }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+    return '';
+  }
   return `https://${trimmed}`;
+}
+
+export function sanitizePhoneHref(raw: string): string {
+  const cleaned = raw.trim().replace(/^tel:/i, '').replace(/[^\d+]/g, '');
+  if (!cleaned || !/\d/.test(cleaned)) return '';
+  return `tel:${cleaned}`;
+}
+
+export function sanitizeImageSrc(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('data:image/')) return trimmed;
+  if (trimmed.startsWith('/')) return trimmed;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return normalizeExternalUrl(trimmed);
 }
 
 export function loadButtonOverrides(): ButtonOverridesMap {

@@ -15,6 +15,7 @@ import {
   Users,
   Settings,
   MapPin,
+  MessageCircle,
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
 import { AppSectionItem } from '../types/sections';
@@ -52,6 +53,8 @@ function getSectionIcon(iconName: AppSectionItem['iconName']) {
       return Award;
     case 'map-pin':
       return MapPin;
+    case 'message-circle':
+      return MessageCircle;
     case 'globe':
     default:
       return Globe;

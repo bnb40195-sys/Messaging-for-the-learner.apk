@@ -1,31 +1,37 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-  AlertCircle,
+  Award,
   BookOpen,
+  Calendar,
   CheckCircle2,
-  ChevronDown,
   ChevronLeft,
-  ChevronUp,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  GraduationCap,
   HelpCircle,
-  Pencil,
   RefreshCw,
-  RotateCcw,
   Search,
-  Trophy,
+  Sparkles,
   XCircle,
 } from 'lucide-react';
 import {
-  AppSubjectTopic,
-  getTopicsForSelection,
-  PracticeExercise,
-  RealQuizQuestion,
-  TOPIC_LEVEL_DEFINITIONS,
-  TopicLevelId,
-} from '../data/appTopicsBank';
-import { AppLanguage, TRANSLATIONS } from '../lib/i18n';
-import { sortItemsByOrder } from '../lib/customContent';
+  CustomQuestionItem,
+  CustomTopicItem,
+  subscribeToCustomQuestions,
+  subscribeToCustomTopics,
+} from '../lib/firebase';
 import {
-  ButtonEditModal,
+  EXAM_YEARS,
+  ExamYear,
+  getSubjectsForProfile,
+  LEVEL_PROFILE_OPTIONS,
+  LevelProfileOption,
+  SubjectTopicsBank,
+  TopicQuizQuestion,
+} from '../data/topics';
+import { getExamArchiveTopics } from '../data/topics/examArchive';
+import {
   SectionAdminToolbar,
   SectionCustomEntriesList,
   SectionCustomizationContext,
@@ -34,1197 +40,1004 @@ import {
   useSectionEditor,
 } from './SectionCustomEditor';
 
-function shuffleArray<T>(items: T[]): T[] {
-  const arr = [...items];
-  for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  return arr;
-}
-
-function shuffleQuizQuestions(questions: RealQuizQuestion[]): RealQuizQuestion[] {
-  return shuffleArray(questions).map((q) => {
-    const taggedOptions = q.options.map((text, idx) => ({
-      text,
-      isCorrect: idx === q.correctIndex,
-    }));
-    const mixedOptions = shuffleArray(taggedOptions);
-    const newCorrectIndex = mixedOptions.findIndex((o) => o.isCorrect);
-    return {
-      ...q,
-      options: mixedOptions.map((o) => o.text),
-      correctIndex: newCorrectIndex >= 0 ? newCorrectIndex : 0,
-    };
-  });
-}
-
-function pickQuestionBatch(
-  pool: RealQuizQuestion[],
-  excludeIds: string[] = [],
-  batchSize = 20
-): RealQuizQuestion[] {
-  if (pool.length === 0) return [];
-  const target = Math.min(batchSize, pool.length);
-  const excludeSet = new Set(excludeIds);
-  const unseen = shuffleArray(pool.filter((q) => !excludeSet.has(q.id)));
-  const seen = shuffleArray(pool.filter((q) => excludeSet.has(q.id)));
-  const selected = [...unseen, ...seen].slice(0, target);
-  return shuffleQuizQuestions(selected);
-}
-
-function getScoreBadge(scoreNum: number): { label: string; classes: string } {
-  if (scoreNum >= 16) {
-    return {
-      label: 'ممتاز',
-      classes: 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700',
-    };
-  }
-  if (scoreNum >= 13) {
-    return {
-      label: 'جيد جداً',
-      classes: 'bg-blue-100 dark:bg-blue-950/60 text-blue-800 dark:text-sky-200 border-blue-300 dark:border-blue-700',
-    };
-  }
-  if (scoreNum >= 10) {
-    return {
-      label: 'مقبول / متوسط',
-      classes: 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border-amber-300 dark:border-amber-700',
-    };
-  }
-  return {
-    label: 'يحتاج إلى مراجعة',
-    classes: 'bg-red-100 dark:bg-red-950/60 text-red-800 dark:text-red-200 border-red-300 dark:border-red-700',
-  };
-}
-
 interface AppTopicsPageProps {
-  language?: AppLanguage;
   onBack: () => void;
   onOpenSite?: (url: string) => void;
   onShowInfo?: (title: string, body: string) => void;
   customization?: SectionCustomizationContext;
 }
 
-type TopicsStep = 'select' | 'subjects' | 'topic';
+interface TopicsProgressState {
+  selectedProfileId: string;
+  completedTopicIds: string[];
+  bestQuizScores: Record<string, number>;
+}
 
-interface ComboOption {
-  key: string;
-  levelId: TopicLevelId;
-  streamId: string;
-  label: string;
+const PROGRESS_STORAGE_KEY = 'onefd_topics_progress_v2';
+
+function loadProgress(): TopicsProgressState {
+  try {
+    const raw = localStorage.getItem(PROGRESS_STORAGE_KEY);
+    if (!raw) {
+      return { selectedProfileId: '1am', completedTopicIds: [], bestQuizScores: {} };
+    }
+    const parsed = JSON.parse(raw) as Partial<TopicsProgressState>;
+    const validProfile = LEVEL_PROFILE_OPTIONS.some((p) => p.id === parsed.selectedProfileId)
+      ? parsed.selectedProfileId!
+      : '1am';
+    return {
+      selectedProfileId: validProfile,
+      completedTopicIds: Array.isArray(parsed.completedTopicIds)
+        ? parsed.completedTopicIds.filter((x): x is string => typeof x === 'string')
+        : [],
+      bestQuizScores:
+        parsed.bestQuizScores && typeof parsed.bestQuizScores === 'object'
+          ? parsed.bestQuizScores
+          : {},
+    };
+  } catch {
+    return { selectedProfileId: '1am', completedTopicIds: [], bestQuizScores: {} };
+  }
+}
+
+function saveProgress(state: TopicsProgressState) {
+  try {
+    localStorage.setItem(PROGRESS_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function shuffleArray<T>(items: T[]): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
 }
 
 export const AppTopicsPage: React.FC<AppTopicsPageProps> = ({
-  language = 'ar',
   onBack,
   onOpenSite,
   onShowInfo,
   customization,
 }) => {
-  const t = TRANSLATIONS[language];
   const editor = useSectionEditor(customization);
+  const [progress, setProgress] = useState<TopicsProgressState>(() => loadProgress());
+  const [sectionMode, setSectionMode] = useState<'all' | 'bem' | 'bac'>(() => {
+    const p = loadProgress().selectedProfileId;
+    if (p === '4am') return 'bem';
+    if (p.startsWith('3as-')) return 'bac';
+    return 'all';
+  });
+  const [lastBacProfileId, setLastBacProfileId] = useState<string>(() => {
+    const p = loadProgress().selectedProfileId;
+    return p.startsWith('3as-') ? p : '3as-sci';
+  });
+  const [customTopics, setCustomTopics] = useState<CustomTopicItem[]>([]);
+  const [customQuestions, setCustomQuestions] = useState<CustomQuestionItem[]>([]);
+  const [subjectSearch, setSubjectSearch] = useState('');
+  const [activeSubjectId, setActiveSubjectId] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<'topics' | 'quiz'>('topics');
+  const [yearFilter, setYearFilter] = useState<'all' | ExamYear>('all');
+  const [revealedSolutions, setRevealedSolutions] = useState<Record<string, boolean>>({});
 
-  const allCombos: ComboOption[] = useMemo(() => {
-    const list: ComboOption[] = [];
-    for (const lvl of TOPIC_LEVEL_DEFINITIONS) {
-      if (lvl.stage === 'middle') {
-        list.push({
-          key: `${lvl.id}::general`,
-          levelId: lvl.id,
-          streamId: 'general',
-          label: lvl.cardLabel,
-        });
-      } else {
-        for (const st of lvl.streams) {
-          list.push({
-            key: `${lvl.id}::${st.id}`,
-            levelId: lvl.id,
-            streamId: st.id,
-            label: `${lvl.cardLabel} · ${st.label}`,
-          });
-        }
-      }
-    }
-    return list;
+  // Quiz state
+  const [quizQuestions, setQuizQuestions] = useState<TopicQuizQuestion[]>([]);
+  const [quizIndex, setQuizIndex] = useState(0);
+  const [selectedAnswer, setSelectedAnswer] = useState<number | null>(null);
+  const [correctCount, setCorrectCount] = useState(0);
+  const [quizFinished, setQuizFinished] = useState(false);
+
+  useEffect(() => {
+    saveProgress(progress);
+  }, [progress]);
+
+  useEffect(() => {
+    const u1 = subscribeToCustomTopics(
+      (items) => setCustomTopics(items),
+      () => {}
+    );
+    const u2 = subscribeToCustomQuestions(
+      (items) => setCustomQuestions(items),
+      () => {}
+    );
+    return () => {
+      u1();
+      u2();
+    };
   }, []);
 
-  const [step, setStep] = useState<TopicsStep>('select');
-  const [selectedComboKey, setSelectedComboKey] = useState<string>('');
-  const [isDropdownOpen, setIsDropdownOpen] = useState(false);
-  const [subjectSearch, setSubjectSearch] = useState('');
-  const [activeTopic, setActiveTopic] = useState<AppSubjectTopic | null>(null);
-  const [topicTab, setTopicTab] = useState<'quiz' | 'exercises'>('quiz');
-  const [selectionHint, setSelectionHint] = useState(false);
-
-  // Interactive Quiz state (20 questions per batch, rotates unseen on "تغيير الأسئلة")
-  const [shuffledQuestions, setShuffledQuestions] = useState<RealQuizQuestion[]>([]);
-  const [questionIndex, setQuestionIndex] = useState(0);
-  const [quizCompleted, setQuizCompleted] = useState(false);
-  const [selectedAnswers, setSelectedAnswers] = useState<Record<string, number>>({});
-  const [answerRequiredWarning, setAnswerRequiredWarning] = useState(false);
-  const [showQuizSolutionsReview, setShowQuizSolutionsReview] = useState(false);
-
-  // Topics / المواضيع interactive solving state (20 questions per موضوع, reveals result & solution ONLY on completion)
-  const [shuffledExercises, setShuffledExercises] = useState<PracticeExercise[]>([]);
-  const [activeExerciseIndex, setActiveExerciseIndex] = useState(0);
-  const [activeTopicQuestions, setActiveTopicQuestions] = useState<RealQuizQuestion[]>([]);
-  const [topicQuestionIndex, setTopicQuestionIndex] = useState(0);
-  const [topicAnswers, setTopicAnswers] = useState<Record<string, number>>({});
-  const [topicCompleted, setTopicCompleted] = useState(false);
-  const [topicAnswerWarning, setTopicAnswerWarning] = useState(false);
-  const [showTopicContext, setShowTopicContext] = useState(true);
-
-  const selectedCombo = useMemo(
-    () => allCombos.find((c) => c.key === selectedComboKey) || null,
-    [allCombos, selectedComboKey]
-  );
-
-  const currentLevelId: TopicLevelId = selectedCombo?.levelId || '2as';
-  const currentStreamId: string = selectedCombo?.streamId || 'sci';
-
-  const currentLevelDef = useMemo(
-    () => TOPIC_LEVEL_DEFINITIONS.find((l) => l.id === currentLevelId) || TOPIC_LEVEL_DEFINITIONS[0],
-    [currentLevelId]
-  );
-
-  const currentStreamDef = useMemo(
+  const currentProfile: LevelProfileOption = useMemo(
     () =>
-      currentLevelDef.streams.find((s) => s.id === currentStreamId) || currentLevelDef.streams[0],
-    [currentLevelDef, currentStreamId]
+      LEVEL_PROFILE_OPTIONS.find((p) => p.id === progress.selectedProfileId) ||
+      LEVEL_PROFILE_OPTIONS[0],
+    [progress.selectedProfileId]
   );
 
-  const subjectTopics = useMemo(() => {
-    const base = sortItemsByOrder(
-      getTopicsForSelection(currentLevelId, currentStreamId),
-      (tItem) => tItem.id,
-      editor.buttonOrder
-    );
+  const groupedProfiles = useMemo(() => {
+    const groups = new Map<string, LevelProfileOption[]>();
+    for (const option of LEVEL_PROFILE_OPTIONS) {
+      const existing = groups.get(option.groupLabel) || [];
+      existing.push(option);
+      groups.set(option.groupLabel, existing);
+    }
+    return Array.from(groups.entries());
+  }, []);
+
+  const bacProfiles = useMemo(
+    () => LEVEL_PROFILE_OPTIONS.filter((p) => p.yearCode === '3as'),
+    []
+  );
+
+  const customTopicIdSet = useMemo(
+    () => new Set(customTopics.map((t) => t.id)),
+    [customTopics]
+  );
+
+  const customQuestionIdSet = useMemo(
+    () => new Set(customQuestions.map((q) => q.id)),
+    [customQuestions]
+  );
+
+  const subjects: SubjectTopicsBank[] = useMemo(() => {
+    const base = getSubjectsForProfile(currentProfile.id);
+    return base.map((sub) => {
+      const archiveTopics = getExamArchiveTopics(currentProfile.id, sub.id, sub.name);
+      const extraTopics = customTopics
+        .filter((t) => t.subjectId === sub.id)
+        .map((t) => ({
+          id: t.id,
+          title: t.title,
+          summary: t.summary,
+          prompt: t.prompt,
+          solution: t.solution,
+          difficulty: t.difficulty,
+          examYear: t.examYear,
+          imageUrl: t.imageUrl,
+          buttonLabel: t.buttonLabel,
+          buttonUrl: t.buttonUrl,
+        }));
+      const extraQuestions = customQuestions
+        .filter((q) => q.subjectId === sub.id)
+        .map((q) => ({
+          id: q.id,
+          prompt: q.prompt,
+          options: q.options,
+          correctIndex: q.correctIndex,
+          explanation: q.explanation,
+          examYear: q.examYear,
+          imageUrl: q.imageUrl,
+        }));
+      return {
+        ...sub,
+        topics: [...sub.topics, ...archiveTopics, ...extraTopics],
+        questions: [...sub.questions, ...extraQuestions],
+      };
+    });
+  }, [currentProfile.id, customTopics, customQuestions]);
+
+  const filteredSubjects = useMemo(() => {
     const q = subjectSearch.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter(
-      (item) =>
-        item.buttonLabel.toLowerCase().includes(q) ||
-        item.subjectName.toLowerCase().includes(q) ||
-        item.focusSummary.toLowerCase().includes(q)
+    if (!q) return subjects;
+    return subjects.filter(
+      (s) => s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q)
     );
-  }, [currentLevelId, currentStreamId, subjectSearch, editor.buttonOrder]);
+  }, [subjects, subjectSearch]);
 
-  const handleProceedToSubjects = () => {
-    if (!selectedCombo) {
-      setIsDropdownOpen(true);
-      setSelectionHint(true);
-      return;
-    }
-    setSelectionHint(false);
+  const activeSubject = useMemo(
+    () => subjects.find((s) => s.id === activeSubjectId) || null,
+    [subjects, activeSubjectId]
+  );
+
+  const startQuizForSubject = (subject: SubjectTopicsBank) => {
+    setQuizQuestions(shuffleArray(subject.questions));
+    setQuizIndex(0);
+    setSelectedAnswer(null);
+    setCorrectCount(0);
+    setQuizFinished(false);
+  };
+
+  const handleSelectProfile = (nextId: string) => {
+    setProgress((prev) => ({ ...prev, selectedProfileId: nextId }));
+    if (nextId.startsWith('3as-')) setLastBacProfileId(nextId);
+    setActiveSubjectId(null);
     setSubjectSearch('');
-    setStep('subjects');
+    setYearFilter('all');
+    setRevealedSolutions({});
   };
 
-  const handleBackNavigation = () => {
-    if (step === 'topic') {
-      setActiveTopic(null);
-      setStep('subjects');
-      return;
+  const handleSwitchSectionMode = (mode: 'all' | 'bem' | 'bac') => {
+    setSectionMode(mode);
+    setActiveSubjectId(null);
+    setSubjectSearch('');
+    setYearFilter('all');
+    setRevealedSolutions({});
+    if (mode === 'bem') {
+      setProgress((prev) => ({ ...prev, selectedProfileId: '4am' }));
+    } else if (mode === 'bac') {
+      setProgress((prev) => ({ ...prev, selectedProfileId: lastBacProfileId || '3as-sci' }));
     }
-    if (step === 'subjects') {
-      setSubjectSearch('');
-      setStep('select');
-      return;
+  };
+
+  const handleOpenSubject = (subject: SubjectTopicsBank, tab: 'topics' | 'quiz' = 'topics') => {
+    setActiveSubjectId(subject.id);
+    setActiveTab(tab);
+    setYearFilter('all');
+    setRevealedSolutions({});
+    startQuizForSubject(subject);
+  };
+
+  const activeSubjectHasYears = useMemo(
+    () => Boolean(activeSubject?.topics.some((t) => Boolean(t.examYear))),
+    [activeSubject]
+  );
+
+  const visibleTopics = useMemo(() => {
+    if (!activeSubject) return [];
+    if (yearFilter === 'all') return activeSubject.topics;
+    return activeSubject.topics.filter((t) => t.examYear === yearFilter);
+  }, [activeSubject, yearFilter]);
+
+  const toggleTopicCompleted = (topicId: string) => {
+    setProgress((prev) => {
+      const exists = prev.completedTopicIds.includes(topicId);
+      const nextIds = exists
+        ? prev.completedTopicIds.filter((id) => id !== topicId)
+        : [...prev.completedTopicIds, topicId];
+      return { ...prev, completedTopicIds: nextIds };
+    });
+  };
+
+  const handleAnswer = (optionIdx: number) => {
+    if (selectedAnswer !== null || !activeSubject) return;
+    const currentQ = quizQuestions[quizIndex];
+    if (!currentQ) return;
+    setSelectedAnswer(optionIdx);
+    if (optionIdx === currentQ.correctIndex) {
+      setCorrectCount((c) => c + 1);
     }
-    onBack();
   };
 
-  const prepareExerciseAttempt = (
-    ex: PracticeExercise | undefined,
-    topicPool: RealQuizQuestion[],
-    excludeIds: string[] = []
-  ) => {
-    const baseSlice =
-      ex?.topicQuestions && ex.topicQuestions.length > 0 && excludeIds.length === 0
-        ? shuffleQuizQuestions(ex.topicQuestions)
-        : pickQuestionBatch(topicPool, excludeIds, 20);
-    setActiveTopicQuestions(baseSlice);
-    setTopicQuestionIndex(0);
-    setTopicAnswers({});
-    setTopicCompleted(false);
-    setTopicAnswerWarning(false);
-  };
-
-  const openTopicDetail = (topic: AppSubjectTopic, initialTab: 'quiz' | 'exercises' = 'quiz') => {
-    setActiveTopic(topic);
-    setTopicTab(initialTab);
-    setShuffledQuestions(pickQuestionBatch(topic.quizQuestions, [], 20));
-    setQuestionIndex(0);
-    setQuizCompleted(false);
-    setSelectedAnswers({});
-    setAnswerRequiredWarning(false);
-    setShowQuizSolutionsReview(false);
-
-    const exercisesList = [...topic.exercises];
-    setShuffledExercises(exercisesList);
-    setActiveExerciseIndex(0);
-    prepareExerciseAttempt(exercisesList[0], topic.quizQuestions, []);
-    setShowTopicContext(true);
-    setStep('topic');
-  };
-
-  const handleAnswerSelect = (questionId: string, optionIdx: number) => {
-    if (questionId in selectedAnswers) return;
-    setSelectedAnswers((prev) => ({ ...prev, [questionId]: optionIdx }));
-    setAnswerRequiredWarning(false);
-  };
-
-  const resetQuizWithFreshQuestions = () => {
-    if (!activeTopic) return;
-    const currentBatchIds = shuffledQuestions.map((q) => q.id);
-    setShuffledQuestions(pickQuestionBatch(activeTopic.quizQuestions, currentBatchIds, 20));
-    setSelectedAnswers({});
-    setQuestionIndex(0);
-    setQuizCompleted(false);
-    setAnswerRequiredWarning(false);
-    setShowQuizSolutionsReview(false);
-  };
-
-  const handleSelectExerciseTopic = (idx: number) => {
-    if (!activeTopic) return;
-    setActiveExerciseIndex(idx);
-    prepareExerciseAttempt(shuffledExercises[idx], activeTopic.quizQuestions, []);
-  };
-
-  const handleRotateExerciseTopic = () => {
-    if (!activeTopic || shuffledExercises.length <= 1) return;
-    const nextIdx = (activeExerciseIndex + 1) % shuffledExercises.length;
-    setActiveExerciseIndex(nextIdx);
-    prepareExerciseAttempt(shuffledExercises[nextIdx], activeTopic.quizQuestions, []);
-  };
-
-  const handleRefreshTopicQuestions = () => {
-    if (!activeTopic) return;
-    const currentBatchIds = activeTopicQuestions.map((q) => q.id);
-    prepareExerciseAttempt(
-      shuffledExercises[activeExerciseIndex],
-      activeTopic.quizQuestions,
-      currentBatchIds
-    );
-  };
-
-  const handleTopicAnswerSelect = (questionId: string, optionIdx: number) => {
-    if (topicCompleted) return;
-    setTopicAnswers((prev) => ({ ...prev, [questionId]: optionIdx }));
-    setTopicAnswerWarning(false);
-  };
-
-  const quizStats = useMemo(() => {
-    if (shuffledQuestions.length === 0) {
-      return { answered: 0, correct: 0, total: 0, scoreOutOf20: '0.0', scoreNum: 0 };
+  const handleNextQuestion = () => {
+    if (!activeSubject) return;
+    if (quizIndex + 1 >= quizQuestions.length) {
+      const score20 = Math.round((correctCount / Math.max(1, quizQuestions.length)) * 20);
+      setQuizFinished(true);
+      setProgress((prev) => {
+        const bestPrev = prev.bestQuizScores[activeSubject.id] ?? 0;
+        if (score20 <= bestPrev) return prev;
+        return {
+          ...prev,
+          bestQuizScores: { ...prev.bestQuizScores, [activeSubject.id]: score20 },
+        };
+      });
+    } else {
+      setQuizIndex((idx) => idx + 1);
+      setSelectedAnswer(null);
     }
-    const total = shuffledQuestions.length;
-    let answered = 0;
-    let correct = 0;
-    for (const q of shuffledQuestions) {
-      if (q.id in selectedAnswers) {
-        answered += 1;
-        if (selectedAnswers[q.id] === q.correctIndex) {
-          correct += 1;
-        }
-      }
-    }
-    const scoreNum = total > 0 ? (correct / total) * 20 : 0;
-    return { answered, correct, total, scoreOutOf20: scoreNum.toFixed(1), scoreNum };
-  }, [shuffledQuestions, selectedAnswers]);
+  };
 
-  const topicStats = useMemo(() => {
-    if (activeTopicQuestions.length === 0) {
-      return { answered: 0, correct: 0, total: 0, scoreOutOf20: '0.0', scoreNum: 0 };
-    }
-    const total = activeTopicQuestions.length;
-    let answered = 0;
-    let correct = 0;
-    for (const q of activeTopicQuestions) {
-      if (q.id in topicAnswers) {
-        answered += 1;
-        if (topicAnswers[q.id] === q.correctIndex) {
-          correct += 1;
-        }
-      }
-    }
-    const scoreNum = total > 0 ? (correct / total) * 20 : 0;
-    return { answered, correct, total, scoreOutOf20: scoreNum.toFixed(1), scoreNum };
-  }, [activeTopicQuestions, topicAnswers]);
-
-  const headerTitle = useMemo(() => {
-    if (step === 'select') return 'بنك المواضيع والأسئلة';
-    if (step === 'subjects') {
-      return selectedCombo?.label || 'اختر المادة';
-    }
-    if (step === 'topic' && activeTopic) {
-      return activeTopic.subjectName;
-    }
-    return t.appTopicsTitle;
-  }, [step, selectedCombo, activeTopic, t.appTopicsTitle]);
-
-  const currentQuestion =
-    shuffledQuestions[questionIndex] ? shuffledQuestions[questionIndex] : null;
-  const totalQuestions = shuffledQuestions.length;
-  const progressPercent =
-    totalQuestions > 0 ? Math.round(((questionIndex + 1) / totalQuestions) * 100) : 0;
-
-  const currentTopicQuestion =
-    activeTopicQuestions[topicQuestionIndex] ? activeTopicQuestions[topicQuestionIndex] : null;
-  const totalTopicQuestions = activeTopicQuestions.length;
-  const topicProgressPercent =
-    totalTopicQuestions > 0 ? Math.round(((topicQuestionIndex + 1) / totalTopicQuestions) * 100) : 0;
+  const totalTopicsInProfile = useMemo(
+    () => subjects.reduce((acc, s) => acc + s.topics.length, 0),
+    [subjects]
+  );
+  const completedInProfile = useMemo(
+    () =>
+      subjects.reduce(
+        (acc, s) => acc + s.topics.filter((t) => progress.completedTopicIds.includes(t.id)).length,
+        0
+      ),
+    [subjects, progress.completedTopicIds]
+  );
 
   return (
     <div className="min-h-full pb-16 max-w-3xl mx-auto space-y-5">
-      {/* Unified Academic Header Bar */}
-      <div className="rounded-3xl px-4 py-3.5 sm:px-6 flex items-center justify-between gap-3 bg-gradient-to-r from-blue-600 to-sky-600 dark:from-slate-900 dark:to-slate-800 border border-blue-500/40 dark:border-slate-700 shadow-md text-white">
+      {/* Top Bar */}
+      <div className="flex items-center justify-between gap-2">
         <button
           type="button"
-          onClick={handleBackNavigation}
-          className="flex items-center justify-center w-11 h-11 rounded-full bg-white/20 hover:bg-white/30 text-white transition-colors cursor-pointer shrink-0"
-          title={t.backLabel}
-          aria-label={t.backLabel}
+          onClick={() => {
+            if (activeSubject) {
+              setActiveSubjectId(null);
+            } else {
+              onBack();
+            }
+          }}
+          className="flex items-center justify-center w-11 h-11 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+          title="رجوع"
         >
           <ChevronLeft className="w-5 h-5 rtl:rotate-180" />
         </button>
 
-        <div className="text-center min-w-0 flex-1">
-          <h1 className="text-base sm:text-xl font-black tracking-tight text-white truncate">
-            {step === 'select' ? editor.sectionHeader.title || headerTitle : headerTitle}
+        <div className="text-center min-w-0">
+          <h1 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white flex items-center justify-center gap-2">
+            <BookOpen className="w-5 h-5 text-blue-600 dark:text-sky-400 shrink-0" />
+            <span className="truncate">
+              {activeSubject
+                ? activeSubject.name
+                : editor.sectionHeader.title || 'مواضيع وأسئلة التطبيق'}
+            </span>
           </h1>
-          {step === 'select' && editor.sectionHeader.subtitle && (
-            <p className="text-[11px] text-sky-100 truncate mt-0.5">
-              {editor.sectionHeader.subtitle}
-            </p>
-          )}
+          <span className="text-[11px] font-bold text-slate-600 dark:text-slate-400 block truncate">
+            {activeSubject
+              ? currentProfile.label
+              : editor.sectionHeader.subtitle || 'مصنّفة بدقة حسب كل سنة وشعبة وتخصص منفرد'}
+          </span>
         </div>
 
         <div className="w-11 shrink-0" />
       </div>
 
       {/* Admin Customization Toolbar */}
-      <div className="flex flex-col items-center">
-        <SectionAdminToolbar
-          isAdmin={editor.isAdmin}
-          isEditMode={editor.isEditMode}
-          hasOverrides={editor.hasOverrides}
-          onToggleEditMode={() => editor.setIsEditMode((v) => !v)}
-          onOpenAddEntry={(type) =>
-            editor.setEntryModal({ isOpen: true, initialType: type, editingEntry: null })
-          }
-          onEditSectionHeader={() => editor.setIsHeaderModalOpen(true)}
-          onResetSectionOverrides={() => customization?.onResetSectionOverrides()}
-        />
+      {!activeSubject && (
+        <div className="flex flex-col items-center">
+          <SectionAdminToolbar
+            isAdmin={editor.isAdmin}
+            isEditMode={editor.isEditMode}
+            hasOverrides={editor.hasOverrides}
+            hideButtonEditToggle={editor.entries.length === 0}
+            onToggleEditMode={() => editor.setIsEditMode((v) => !v)}
+            onOpenAddEntry={(type) =>
+              editor.setEntryModal({ isOpen: true, initialType: type, editingEntry: null })
+            }
+            onEditSectionHeader={() => editor.setIsHeaderModalOpen(true)}
+            onResetSectionOverrides={() => customization?.onResetSectionOverrides()}
+          />
+          {editor.sectionHeader.note && (
+            <div className="w-full mb-2 p-3.5 rounded-2xl bg-blue-50/80 dark:bg-blue-950/35 border border-blue-200 dark:border-blue-800 text-xs text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line">
+              {editor.sectionHeader.note}
+            </div>
+          )}
+        </div>
+      )}
 
-        {editor.sectionHeader.note && (
-          <div className="w-full max-w-md mb-2 p-3.5 rounded-2xl bg-blue-50/80 dark:bg-blue-950/35 border border-blue-200 dark:border-blue-800 text-xs text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line">
-            {editor.sectionHeader.note}
+      {/* Level / Stream / Specialty Selector View */}
+      {!activeSubject ? (
+        <>
+          {/* 3 Section Switcher Tabs: All Years / BEM / BAC */}
+          <div className="grid grid-cols-3 gap-1.5 p-1.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
+            <button
+              type="button"
+              onClick={() => handleSwitchSectionMode('all')}
+              className={`min-h-[42px] px-2 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                sectionMode === 'all'
+                  ? 'bg-blue-600 text-white shadow-xs'
+                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">السنوات الدراسية</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSwitchSectionMode('bem')}
+              className={`min-h-[42px] px-2 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                sectionMode === 'bem'
+                  ? 'bg-gradient-to-l from-amber-500 to-orange-600 text-white shadow-xs'
+                  : 'text-slate-700 dark:text-slate-200 hover:bg-amber-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Award className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">قسم BEM</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSwitchSectionMode('bac')}
+              className={`min-h-[42px] px-2 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                sectionMode === 'bac'
+                  ? 'bg-gradient-to-l from-rose-600 to-orange-600 text-white shadow-xs'
+                  : 'text-slate-700 dark:text-slate-200 hover:bg-rose-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              <GraduationCap className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">قسم BAC</span>
+            </button>
           </div>
-        )}
-      </div>
 
-      {/* STEP 1: Dropdown Level & Stream Selector + اختيار المادة CTA */}
-      {step === 'select' && (
-        <div className="rounded-[2rem] p-6 sm:p-10 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-5">
-          <div className="max-w-lg mx-auto space-y-4">
-            {/* Dropdown Trigger Box */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setIsDropdownOpen((o) => !o)}
-                className="w-full min-h-[62px] px-5 py-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950 border-2 border-blue-500/70 dark:border-blue-600/70 shadow-sm flex items-center justify-between gap-3 cursor-pointer transition-all hover:border-blue-600"
+          {sectionMode === 'bem' && (
+            <div className="p-4 rounded-3xl bg-gradient-to-l from-amber-500 to-orange-600 text-white shadow-sm flex items-center justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="px-2 py-0.5 rounded-lg bg-white/20 text-[10px] font-black inline-block">
+                    شهادة التعليم المتوسط • 4AM BEM
+                  </span>
+                  <span className="px-2 py-0.5 rounded-lg bg-black/20 text-[10px] font-black inline-flex items-center gap-1">
+                    <Calendar className="w-3 h-3" />
+                    دورات 2021–2026
+                  </span>
+                </div>
+                <h2 className="text-sm sm:text-base font-black">تحضيرات ومواضيع BEM الرسمية</h2>
+                <p className="text-[11px] text-white/90 font-semibold">
+                  9 مواد • 10 مواضيع و20 سؤالاً تفاعلياً في كل مادة + دورات 2021–2026
+                </p>
+              </div>
+              <Award className="w-10 h-10 text-white/85 shrink-0" />
+            </div>
+          )}
+
+          {sectionMode === 'bac' && (
+            <div className="p-4 rounded-3xl bg-gradient-to-l from-rose-600 to-orange-600 text-white shadow-sm space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="px-2 py-0.5 rounded-lg bg-white/20 text-[10px] font-black inline-block">
+                      شهادة البكالوريا • 3AS BAC
+                    </span>
+                    <span className="px-2 py-0.5 rounded-lg bg-black/20 text-[10px] font-black inline-flex items-center gap-1">
+                      <Calendar className="w-3 h-3" />
+                      دورات 2021–2026
+                    </span>
+                  </div>
+                  <h2 className="text-sm sm:text-base font-black">قسم البكالوريا لجميع الشعب والتخصصات ({bacProfiles.length})</h2>
+                </div>
+                <GraduationCap className="w-10 h-10 text-white/85 shrink-0" />
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {bacProfiles.map((bp) => {
+                  const isActive = currentProfile.id === bp.id;
+                  return (
+                    <button
+                      key={bp.id}
+                      type="button"
+                      onClick={() => handleSelectProfile(bp.id)}
+                      className={`px-2.5 py-1.5 rounded-xl text-[10px] sm:text-[11px] font-black cursor-pointer transition-all ${
+                        isActive
+                          ? 'bg-white text-rose-700 shadow-xs'
+                          : 'bg-white/15 hover:bg-white/25 text-white'
+                      }`}
+                    >
+                      {bp.shortLabel.replace(/^BAC\s+/, '')}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <label
+                htmlFor="topics-profile-select"
+                className="text-xs sm:text-sm font-black text-slate-900 dark:text-white flex items-center gap-1.5"
               >
-                <span className="w-6 shrink-0" />
-                <span
-                  className={`flex-1 text-center text-base sm:text-lg font-black ${
-                    selectedCombo
-                      ? 'text-slate-900 dark:text-white'
-                      : 'text-slate-500 dark:text-slate-400'
-                  }`}
-                >
-                  {selectedCombo ? selectedCombo.label : 'اختر المستوى والشعبة'}
+                <Sparkles className="w-4 h-4 text-blue-600 dark:text-sky-400" />
+                <span>
+                  {sectionMode === 'bem'
+                    ? 'قسم BEM — السنة الرابعة متوسط'
+                    : sectionMode === 'bac'
+                      ? 'اختر شعبة وتخصص البكالوريا (BAC)'
+                      : 'اختر المستوى والشعبة والتخصص'}
                 </span>
-                <ChevronDown
-                  className={`w-5 h-5 text-blue-600 dark:text-blue-400 transition-transform shrink-0 ${
-                    isDropdownOpen ? 'rotate-180' : ''
-                  }`}
-                />
-              </button>
+              </label>
+              <span
+                className={`px-2.5 py-1 rounded-xl text-[10px] font-black text-white bg-gradient-to-l ${currentProfile.accent}`}
+              >
+                {currentProfile.badgeText} • {subjects.length} مواد
+              </span>
+            </div>
 
-              {isDropdownOpen && (
-                <div className="mt-2 max-h-80 overflow-y-auto rounded-2xl bg-white dark:bg-slate-950 border-2 border-blue-500/70 dark:border-slate-700 shadow-xl divide-y divide-slate-100 dark:divide-slate-800">
-                  {allCombos.map((combo) => {
-                    const isPicked = combo.key === selectedComboKey;
+            {sectionMode !== 'bem' && (
+              <select
+                id="topics-profile-select"
+                value={currentProfile.id}
+                onChange={(e) => handleSelectProfile(e.target.value)}
+                className="w-full px-3.5 py-3 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+              >
+                {sectionMode === 'bac'
+                  ? bacProfiles.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))
+                  : groupedProfiles.map(([groupLabel, options]) => (
+                      <optgroup key={groupLabel} label={groupLabel}>
+                        {options.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+              </select>
+            )}
+
+            <div className="flex items-center justify-between gap-3 pt-1 text-[11px] font-bold text-slate-600 dark:text-slate-400">
+              <span>
+                منهاج رسمي مفصول 100% لسنة: <strong className="text-slate-900 dark:text-white">{currentProfile.shortLabel}</strong>
+              </span>
+              <span className="text-emerald-700 dark:text-emerald-400 tabular-nums">
+                الإنجاز: {completedInProfile} / {totalTopicsInProfile}
+              </span>
+            </div>
+
+            <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-l from-emerald-500 to-teal-500 transition-all duration-300"
+                style={{
+                  width: `${
+                    totalTopicsInProfile > 0
+                      ? Math.round((completedInProfile / totalTopicsInProfile) * 100)
+                      : 0
+                  }%`,
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Search Subjects */}
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={subjectSearch}
+              onChange={(e) => setSubjectSearch(e.target.value)}
+              placeholder="ابحث عن مادة داخل هذا المستوى..."
+              className="w-full pr-10 pl-4 py-2.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+            />
+          </div>
+
+          {/* Subject Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {filteredSubjects.map((subject) => {
+              const doneCount = subject.topics.filter((t) =>
+                progress.completedTopicIds.includes(t.id)
+              ).length;
+              const bestScore = progress.bestQuizScores[subject.id];
+
+              return (
+                <div
+                  key={subject.id}
+                  className="p-4 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs hover:shadow-md transition-all flex flex-col justify-between gap-3"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div
+                        className={`w-10 h-10 rounded-2xl bg-gradient-to-br ${subject.color} text-white flex items-center justify-center shrink-0 shadow-xs`}
+                      >
+                        <BookOpen className="w-5 h-5" />
+                      </div>
+                      <div className="flex items-center gap-1 flex-wrap justify-end">
+                        <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-bold">
+                          {doneCount}/{subject.topics.length} مواضيع
+                        </span>
+                        {bestScore !== undefined && (
+                          <span className="px-2 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-black tabular-nums">
+                            {bestScore}/20
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <h2 className="text-sm font-black text-slate-900 dark:text-white leading-snug">
+                      {subject.name}
+                    </h2>
+                    <p className="text-[11px] font-medium text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-2">
+                      {subject.description}
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenSubject(subject, 'topics')}
+                      className="min-h-[40px] px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                      <span>المواضيع</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenSubject(subject, 'quiz')}
+                      className="min-h-[40px] px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <HelpCircle className="w-3.5 h-3.5" />
+                      <span>الأسئلة ({subject.questions.length})</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {editor.entries.length > 0 && (
+            <div className="flex flex-col items-center">
+              <SectionCustomEntriesList
+                entries={editor.entries}
+                isAdmin={editor.isAdmin}
+                isEditMode={editor.isEditMode}
+                onOpenSite={(url) => onOpenSite?.(url)}
+                onShowInfo={onShowInfo}
+                onEditEntry={(entry) =>
+                  editor.setEntryModal({ isOpen: true, initialType: entry.type, editingEntry: entry })
+                }
+                onDeleteEntry={(id) => customization?.onDeleteCustomEntry(id)}
+                onMoveEntry={(id, dir) => customization?.onMoveCustomEntry(id, dir)}
+              />
+            </div>
+          )}
+        </>
+      ) : (
+        /* Active Subject Details: Topics Tab & Interactive Quiz Tab */
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-1.5 p-1.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
+            <button
+              type="button"
+              onClick={() => setActiveTab('topics')}
+              className={`min-h-[42px] rounded-xl text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                activeTab === 'topics'
+                  ? 'bg-blue-600 text-white shadow-xs'
+                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <BookOpen className="w-4 h-4" />
+              <span>المواضيع والحلول ({activeSubject.topics.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('quiz')}
+              className={`min-h-[42px] rounded-xl text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                activeTab === 'quiz'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <HelpCircle className="w-4 h-4" />
+              <span>اختبار الأسئلة ({activeSubject.questions.length})</span>
+            </button>
+          </div>
+
+          {activeTab === 'topics' ? (
+            <div className="space-y-3">
+              {activeSubjectHasYears && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                  <button
+                    type="button"
+                    onClick={() => setYearFilter('all')}
+                    className={`px-3 py-1.5 rounded-xl text-[11px] font-black whitespace-nowrap cursor-pointer transition-colors ${
+                      yearFilter === 'all'
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    الكل ({activeSubject.topics.length})
+                  </button>
+                  {EXAM_YEARS.map((yr) => {
+                    const count = activeSubject.topics.filter((t) => t.examYear === yr).length;
+                    if (count === 0) return null;
+                    const active = yearFilter === yr;
                     return (
                       <button
-                        key={combo.key}
+                        key={yr}
                         type="button"
-                        onClick={() => {
-                          setSelectedComboKey(combo.key);
-                          setIsDropdownOpen(false);
-                          setSelectionHint(false);
-                        }}
-                        className={`w-full min-h-[46px] px-4 py-2.5 text-center text-xs sm:text-sm font-black transition-colors cursor-pointer ${
-                          isPicked
-                            ? 'bg-blue-600 text-white'
-                            : 'text-slate-800 dark:text-slate-100 hover:bg-blue-50 dark:hover:bg-slate-800'
+                        onClick={() => setYearFilter(yr)}
+                        className={`px-3 py-1.5 rounded-xl text-[11px] font-black whitespace-nowrap cursor-pointer transition-colors inline-flex items-center gap-1 ${
+                          active
+                            ? yr === '2026'
+                              ? 'bg-gradient-to-l from-amber-500 to-orange-600 text-white shadow-xs'
+                              : 'bg-blue-600 text-white shadow-xs'
+                            : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50'
                         }`}
                       >
-                        {combo.label}
+                        <Calendar className="w-3 h-3" />
+                        <span>{yr === '2026' ? '2026 مقترح' : yr}</span>
+                        <span className="opacity-75">({count})</span>
                       </button>
                     );
                   })}
                 </div>
               )}
-            </div>
 
-            {selectionHint && (
-              <p className="text-center text-xs font-bold text-red-600 dark:text-red-400">
-                يرجى اختيار المستوى والشعبة أولاً ثم الضغط على اختيار المادة
-              </p>
-            )}
+              {visibleTopics.length === 0 ? (
+                <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center text-xs font-bold text-slate-500 dark:text-slate-400">
+                  لا توجد مواضيع مطابقة لهذه الدورة حالياً.
+                </div>
+              ) : (
+                visibleTopics.map((topic, idx) => {
+                  const isDone = progress.completedTopicIds.includes(topic.id);
+                  const isRevealed = Boolean(revealedSolutions[topic.id]);
 
-            {/* Centered "اختيار المادة" button */}
-            <div className="flex justify-center pt-1">
-              <button
-                type="button"
-                onClick={handleProceedToSubjects}
-                className="min-w-[220px] min-h-[54px] px-8 py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-base sm:text-lg font-black shadow-md transition-all active:scale-[0.98] cursor-pointer"
-              >
-                اختيار المادة
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* STEP 2: Subjects Grid */}
-      {step === 'subjects' && (
-        <div className="rounded-[2rem] p-5 sm:p-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={subjectSearch}
-              onChange={(e) => setSubjectSearch(e.target.value)}
-              placeholder="ابحث باسم المادة (رياضيات، علوم، تاريخ، إنجليزية، فلسفة...)"
-              className="w-full min-h-[46px] pr-11 pl-4 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm font-bold text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
-            />
-          </div>
-
-          {subjectTopics.length === 0 ? (
-            <div className="p-6 rounded-3xl bg-slate-50 dark:bg-slate-950 text-center space-y-3 border border-slate-200 dark:border-slate-800">
-              <HelpCircle className="w-7 h-7 text-blue-600 mx-auto" />
-              <p className="text-xs font-bold text-slate-600 dark:text-slate-300">
-                لا توجد مادة مطابقة لبحثك
-              </p>
-              <button
-                type="button"
-                onClick={() => setSubjectSearch('')}
-                className="min-h-[44px] px-4 py-2 rounded-2xl bg-blue-600 text-white text-xs font-black cursor-pointer"
-              >
-                عرض كل المواد
-              </button>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {subjectTopics.map((topic) => {
-                const ov = editor.overrides[topic.id];
-                if (ov?.hidden && !(editor.isAdmin && editor.isEditMode)) {
-                  return null;
-                }
-                const displayLabel = ov?.label || topic.buttonLabel;
-                const displaySub =
-                  ov?.subtitle || `${topic.quizQuestions.length} سؤال · ${topic.exercises.length} مواضيع`;
-                const handleTopicClick = () => {
-                  if (ov?.actionType === 'text') {
-                    onShowInfo?.(ov.textTitle || displayLabel, ov.textBody || topic.focusSummary);
-                  } else if (ov?.actionType === 'url' && ov.url) {
-                    onOpenSite?.(ov.url);
-                  } else {
-                    openTopicDetail(topic, 'quiz');
-                  }
-                };
-                return (
-                  <div key={topic.id} className="space-y-1">
-                    <button
-                      type="button"
-                      onClick={handleTopicClick}
-                      className={`w-full min-h-[58px] px-5 py-3 rounded-2xl bg-slate-50 dark:bg-slate-950 hover:bg-blue-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 hover:border-blue-400 text-slate-900 dark:text-white text-sm sm:text-base font-black shadow-xs flex items-center justify-between gap-2 transition-all hover:-translate-y-0.5 cursor-pointer ${
-                        ov?.hidden ? 'opacity-45' : ''
+                  return (
+                    <div
+                      key={topic.id}
+                      className={`p-4 rounded-3xl border shadow-xs space-y-3 transition-colors ${
+                        isDone
+                          ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/70'
+                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
                       }`}
                     >
-                      <span className="truncate">{displayLabel}</span>
-                      <span className="text-[11px] sm:text-xs font-bold text-blue-600 dark:text-blue-400 shrink-0 tabular-nums">
-                        {displaySub}
-                      </span>
-                    </button>
-                    {editor.isAdmin && editor.isEditMode && (
-                      <div className="flex justify-end px-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="w-7 h-7 rounded-xl bg-blue-600 text-white text-xs font-black flex items-center justify-center shrink-0 tabular-nums">
+                            {idx + 1}
+                          </span>
+                          <h3 className="text-xs sm:text-sm font-black text-slate-900 dark:text-white leading-snug">
+                            {topic.title}
+                          </h3>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end">
+                          {topic.examYear && (
+                            <span
+                              className={`px-2 py-0.5 rounded-lg text-[10px] font-black inline-flex items-center gap-0.5 ${
+                                topic.examYear === '2026'
+                                  ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                                  : 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300'
+                              }`}
+                            >
+                              <Calendar className="w-2.5 h-2.5" />
+                              {topic.examYear === '2026' ? 'مقترح 2026' : `دورة ${topic.examYear}`}
+                            </span>
+                          )}
+                          {customTopicIdSet.has(topic.id) && (
+                            <span className="px-2 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-black">
+                              مضاف
+                            </span>
+                          )}
+                          <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-bold">
+                            {topic.difficulty}
+                          </span>
+                        </div>
+                      </div>
+
+                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {topic.summary}
+                      </p>
+
+                      {topic.imageUrl && (
+                        <div className="overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
+                          <img
+                            src={topic.imageUrl}
+                            alt={topic.title}
+                            loading="lazy"
+                            className="w-full max-h-72 object-contain mx-auto"
+                          />
+                        </div>
+                      )}
+
+                      <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 space-y-1">
+                        <span className="text-[10px] font-black text-blue-700 dark:text-sky-400 block">
+                          سؤال تطبيقي:
+                        </span>
+                        <p className="text-xs font-bold text-slate-900 dark:text-white leading-relaxed">
+                          {topic.prompt}
+                        </p>
+                      </div>
+
+                      {isRevealed && (
+                        <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 space-y-1">
+                          <span className="text-[10px] font-black text-emerald-700 dark:text-emerald-300 block">
+                            الحل النموذجي:
+                          </span>
+                          <p className="text-xs font-bold text-emerald-900 dark:text-emerald-100 leading-relaxed">
+                            {topic.solution}
+                          </p>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
                           onClick={() =>
-                            editor.setEditingButton({
-                              id: topic.id,
-                              defaultLabel: topic.buttonLabel,
-                              defaultSubtitle: `${topic.quizQuestions.length} سؤال · ${topic.exercises.length} مواضيع`,
-                              defaultUrl: '',
-                            })
+                            setRevealedSolutions((prev) => ({
+                              ...prev,
+                              [topic.id]: !prev[topic.id],
+                            }))
                           }
-                          className="px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-sky-300 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                          className="px-3 py-2 rounded-xl bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 text-blue-700 dark:text-sky-300 border border-blue-200 dark:border-blue-800 text-[11px] font-extrabold flex items-center gap-1.5 cursor-pointer"
                         >
-                          <Pencil className="w-3 h-3" />
-                          <span>تعديل</span>
+                          {isRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                          <span>{isRevealed ? 'إخفاء الحل' : 'عرض الحل'}</span>
                         </button>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
 
-      {/* STEP 3: Interactive Quiz (20 questions) + Interactive Topics (20 questions per موضوع, result + solution at end) */}
-      {step === 'topic' && activeTopic && (
-        <div className="space-y-4">
-          {/* Segmented Mode Tabs */}
-          <div className="rounded-2xl p-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              onClick={() => setTopicTab('quiz')}
-              className={`min-h-[44px] px-3 py-2 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
-                topicTab === 'quiz'
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <HelpCircle className="w-4 h-4 shrink-0" />
-              <span>الأسئلة التفاعلية ({totalQuestions})</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setTopicTab('exercises')}
-              className={`min-h-[44px] px-3 py-2 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
-                topicTab === 'exercises'
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <BookOpen className="w-4 h-4 shrink-0" />
-              <span>المواضيع والتمارين ({shuffledExercises.length})</span>
-            </button>
-          </div>
-
-          {/* TAB 1: Interactive Quiz (20 questions batch + تغيير الأسئلة + full review on finish) */}
-          {topicTab === 'quiz' && (
-            <div className="rounded-[2rem] p-5 sm:p-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-5">
-              {quizCompleted && quizStats.answered === quizStats.total && quizStats.total > 0 ? (
-                <div className="space-y-5">
-                  <div className="p-6 rounded-3xl bg-slate-50 dark:bg-slate-950 border-2 border-blue-600 text-center space-y-4 shadow-md">
-                    <Trophy className="w-12 h-12 text-blue-600 dark:text-blue-400 mx-auto" />
-                    <div className="space-y-1.5">
-                      <h2 className="text-lg font-black text-slate-900 dark:text-white">
-                        أنهيت الأسئلة التفاعلية في {activeTopic.subjectName}
-                      </h2>
-                      <p className="text-sm font-black text-blue-600 dark:text-blue-400 tabular-nums">
-                        النتيجة: {quizStats.scoreOutOf20} / 20 ({quizStats.correct} من {quizStats.total} إجابة صحيحة)
-                      </p>
-                      <div className="pt-1">
-                        <span
-                          className={`inline-block px-3.5 py-1 rounded-xl border text-xs font-black ${getScoreBadge(quizStats.scoreNum).classes}`}
-                        >
-                          التقدير: {getScoreBadge(quizStats.scoreNum).label}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
-                      <button
-                        type="button"
-                        onClick={() => setShowQuizSolutionsReview((v) => !v)}
-                        className="min-h-[46px] px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-black flex items-center gap-2 cursor-pointer"
-                      >
-                        <CheckCircle2 className="w-4 h-4" />
-                        <span>{showQuizSolutionsReview ? 'إخفاء الحلول' : 'عرض الحلول ومراجعة الإجابات'}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={resetQuizWithFreshQuestions}
-                        className="min-h-[46px] px-5 py-2.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-black flex items-center gap-2 cursor-pointer"
-                      >
-                        <RotateCcw className="w-4 h-4" />
-                        <span>تغيير الأسئلة وإعادة المحاولة</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={handleBackNavigation}
-                        className="min-h-[46px] px-5 py-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-black cursor-pointer"
-                      >
-                        اختيار مادة أخرى
-                      </button>
-                    </div>
-                  </div>
-
-                  {showQuizSolutionsReview && (
-                    <div className="space-y-3">
-                      <h3 className="text-sm font-black text-slate-900 dark:text-white px-1">
-                        مراجعة الأسئلة والحلول ({shuffledQuestions.length} سؤال):
-                      </h3>
-                      {shuffledQuestions.map((q, idx) => {
-                        const chosenIdx = selectedAnswers[q.id];
-                        const isRight = chosenIdx === q.correctIndex;
-                        return (
-                          <div
-                            key={q.id}
-                            className={`p-4 rounded-2xl border space-y-2 ${
-                              isRight
-                                ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-300 dark:border-emerald-800'
-                                : 'bg-red-50/70 dark:bg-red-950/25 border-red-300 dark:border-red-800'
-                            }`}
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <p dir="auto" className="text-xs sm:text-sm font-black text-slate-900 dark:text-white">
-                                {idx + 1}. {q.prompt}
-                              </p>
-                              {isRight ? (
-                                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                              ) : (
-                                <XCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                              )}
-                            </div>
-                            <div className="text-xs space-y-1">
-                              {!isRight && chosenIdx !== undefined && (
-                                <p dir="auto" className="font-bold text-red-700 dark:text-red-300">
-                                  إجابتك: {q.options[chosenIdx]}
-                                </p>
-                              )}
-                              <p dir="auto" className="font-black text-emerald-700 dark:text-emerald-300">
-                                الإجابة الصحيحة: {q.options[q.correctIndex]}
-                              </p>
-                              <p dir="auto" className="font-semibold text-slate-700 dark:text-slate-300 leading-relaxed">
-                                {q.explanation}
-                              </p>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                currentQuestion && (() => {
-                  const chosenIdx = selectedAnswers[currentQuestion.id];
-                  const isAnswered = chosenIdx !== undefined;
-                  const isCorrect = chosenIdx === currentQuestion.correctIndex;
-
-                  return (
-                    <div className="space-y-4">
-                      {/* Centered Progress Label + Change Questions CTA */}
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs sm:text-sm font-black text-slate-700 dark:text-slate-200 tabular-nums">
-                            السؤال {questionIndex + 1} من {totalQuestions}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={resetQuizWithFreshQuestions}
-                            className="min-h-[36px] px-3 py-1.5 rounded-xl bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/60 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-sky-300 text-[11px] font-black flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                          >
-                            <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-                            <span>تغيير الأسئلة</span>
-                          </button>
-                        </div>
-                        <div className="w-full h-2.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-blue-600 transition-all duration-300"
-                            style={{ width: `${progressPercent}%` }}
-                          />
-                        </div>
-                      </div>
-
-                      {/* Prominent Question Box */}
-                      <div className="p-5 sm:p-6 rounded-2xl bg-slate-50 dark:bg-slate-950 border-2 border-blue-600 shadow-xs text-center">
-                        <h2
-                          dir="auto"
-                          className="text-base sm:text-lg font-black text-slate-900 dark:text-white leading-relaxed"
-                        >
-                          {currentQuestion.prompt}
-                        </h2>
-                      </div>
-
-                      {/* 4 Option Buttons */}
-                      <div className="space-y-3 pt-1">
-                        {currentQuestion.options.map((opt, oIdx) => {
-                          const isThisSelected = chosenIdx === oIdx;
-                          const isThisCorrect = oIdx === currentQuestion.correctIndex;
-
-                          let btnClasses =
-                            'bg-white hover:bg-blue-50/70 dark:bg-slate-950 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100';
-                          if (isAnswered) {
-                            if (isThisCorrect) {
-                              btnClasses =
-                                'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-500 text-emerald-900 dark:text-emerald-200';
-                            } else if (isThisSelected) {
-                              btnClasses =
-                                'bg-red-50 dark:bg-red-950/60 border-red-500 text-red-900 dark:text-red-200';
-                            } else {
-                              btnClasses =
-                                'bg-slate-50/60 dark:bg-slate-900 border-slate-200/60 dark:border-slate-800/60 text-slate-400 dark:text-slate-500';
-                            }
-                          }
-
-                          return (
-                            <button
-                              key={oIdx}
-                              type="button"
-                              disabled={isAnswered}
-                              onClick={() => handleAnswerSelect(currentQuestion.id, oIdx)}
-                              dir="auto"
-                              className={`w-full min-h-[54px] px-5 py-3 rounded-2xl border-2 text-center text-sm sm:text-base font-black shadow-xs flex items-center justify-center gap-2.5 transition-all ${
-                                isAnswered ? 'cursor-default' : 'cursor-pointer active:scale-[0.99]'
-                              } ${btnClasses}`}
-                            >
-                              <span>{opt}</span>
-                              {isAnswered && isThisCorrect && (
-                                <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                              )}
-                              {isAnswered && isThisSelected && !isThisCorrect && (
-                                <XCircle className="w-5 h-5 text-red-600 dark:text-red-400 shrink-0" />
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      {/* Explanation Box once answered */}
-                      {isAnswered && (
-                        <div
-                          className={`p-3.5 rounded-2xl border text-xs leading-relaxed space-y-1 ${
-                            isCorrect
-                              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800 text-emerald-950 dark:text-emerald-200'
-                              : 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-200'
-                          }`}
-                        >
-                          <div className="font-black">
-                            {isCorrect ? 'إجابة صحيحة' : 'توضيح الإجابة الصحيحة'}
-                          </div>
-                          <p dir="auto" className="font-semibold">
-                            {currentQuestion.explanation}
-                          </p>
-                        </div>
-                      )}
-
-                      {answerRequiredWarning && !isAnswered && (
-                        <div className="p-3 rounded-2xl bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 text-xs font-black flex items-center justify-center gap-2 text-center">
-                          <AlertCircle className="w-4 h-4 shrink-0" />
-                          <span>
-                            {questionIndex + 1 < totalQuestions
-                              ? 'لا يمكن الانتقال للسؤال التالي بدون اختيار إجابة أولاً.'
-                              : 'لا يمكن عرض النتيجة بدون الإجابة عن هذا السؤال أولاً.'}
-                          </span>
-                        </div>
-                      )}
-
-                      {/* Bottom CTA */}
-                      <div className="pt-2">
                         <button
                           type="button"
-                          onClick={() => {
-                            if (!isAnswered) {
-                              setAnswerRequiredWarning(true);
-                              return;
-                            }
-                            setAnswerRequiredWarning(false);
-                            if (questionIndex + 1 < totalQuestions) {
-                              setQuestionIndex((i) => i + 1);
-                            } else {
-                              const allAnswered = shuffledQuestions.every(
-                                (q) => q.id in selectedAnswers
-                              );
-                              if (!allAnswered) {
-                                setAnswerRequiredWarning(true);
-                                return;
-                              }
-                              setQuizCompleted(true);
-                            }
-                          }}
-                          className={`w-full min-h-[52px] rounded-2xl font-black text-base shadow-md transition-all ${
-                            isAnswered
-                              ? 'bg-blue-600 hover:bg-blue-700 text-white cursor-pointer'
-                              : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-300 dark:border-slate-700 cursor-not-allowed'
+                          onClick={() => toggleTopicCompleted(topic.id)}
+                          className={`px-3 py-2 rounded-xl text-[11px] font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                            isDone
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
                           }`}
                         >
-                          {questionIndex + 1 < totalQuestions ? 'التالي' : 'عرض النتيجة'}
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>{isDone ? 'تمت المراجعة' : 'تحديد كمكتمل'}</span>
                         </button>
+
+                        {topic.buttonUrl && (
+                          onOpenSite ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenSite(topic.buttonUrl!)}
+                              className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-black flex items-center gap-1.5 cursor-pointer transition-colors"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              <span>{topic.buttonLabel || 'فتح الرابط المرفق'}</span>
+                            </button>
+                          ) : (
+                            <a
+                              href={topic.buttonUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-black flex items-center gap-1.5 cursor-pointer transition-colors"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              <span>{topic.buttonLabel || 'فتح الرابط المرفق'}</span>
+                            </a>
+                          )
+                        )}
                       </div>
                     </div>
                   );
-                })()
+                })
               )}
             </div>
-          )}
-
-          {/* TAB 2: Topics Solving Mode (20 questions per topic; NO spoilers until finished, then shows Score + Full Model Solution & Review) */}
-          {topicTab === 'exercises' && shuffledExercises.length > 0 && (() => {
-            const ex = shuffledExercises[activeExerciseIndex] || shuffledExercises[0];
-
-            return (
-              <div className="space-y-4">
-                {/* Topic Switcher + Rotate Topic + Refresh Questions Bar */}
-                <div className="p-3.5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-wrap items-center justify-between gap-2.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {shuffledExercises.map((_, eIdx) => (
-                      <button
-                        key={eIdx}
-                        type="button"
-                        onClick={() => handleSelectExerciseTopic(eIdx)}
-                        className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-black transition-colors cursor-pointer ${
-                          activeExerciseIndex === eIdx
-                            ? 'bg-blue-600 text-white shadow-xs'
-                            : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-slate-700'
-                        }`}
-                      >
-                        الموضوع {eIdx + 1}
-                      </button>
-                    ))}
+          ) : (
+            /* Interactive Quiz View */
+            <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+              {quizFinished ? (
+                <div className="py-6 text-center space-y-4">
+                  <div className="w-16 h-16 rounded-3xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center mx-auto shadow-md">
+                    <Award className="w-8 h-8" />
+                  </div>
+                  <div className="space-y-1">
+                    <h3 className="text-lg font-black text-slate-900 dark:text-white">
+                      أنهيت الاختبار بنجاح!
+                    </h3>
+                    <p className="text-xs font-bold text-slate-600 dark:text-slate-400">
+                      أجبت بشكل صحيح على {correctCount} من {quizQuestions.length} أسئلة
+                    </p>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="inline-flex items-baseline gap-1 px-6 py-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800">
+                    <span className="text-3xl font-black text-emerald-700 dark:text-emerald-300 font-mono tabular-nums">
+                      {Math.round((correctCount / Math.max(1, quizQuestions.length)) * 20)}
+                    </span>
+                    <span className="text-sm font-black text-emerald-600 dark:text-emerald-400">
+                      / 20
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
                     <button
                       type="button"
-                      onClick={handleRefreshTopicQuestions}
-                      className="min-h-[38px] px-3 py-1.5 rounded-xl bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/60 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-sky-300 text-xs font-black flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                      onClick={() => startQuizForSubject(activeSubject)}
+                      className="min-h-[44px] px-5 py-2.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black flex items-center gap-2 cursor-pointer"
                     >
-                      <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-                      <span>تغيير الأسئلة</span>
+                      <RefreshCw className="w-4 h-4" />
+                      <span>إعادة بترتيب جديد</span>
                     </button>
-
-                    {shuffledExercises.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={handleRotateExerciseTopic}
-                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-black flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                        <span>تغيير الموضوع</span>
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('topics')}
+                      className="min-h-[44px] px-5 py-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-black cursor-pointer"
+                    >
+                      مراجعة المواضيع
+                    </button>
                   </div>
                 </div>
-
-                {/* Topic Header + Collapsible Context Tasks */}
-                <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="text-sm sm:text-base font-black text-slate-900 dark:text-white">
-                      {ex.title}
-                    </h2>
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-extrabold text-blue-600 dark:text-blue-400 tabular-nums">
-                        {ex.pointsLabel} · {totalTopicQuestions} سؤال
+              ) : quizQuestions[quizIndex] ? (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[11px] font-black text-blue-700 dark:text-sky-400 tabular-nums">
+                        السؤال {quizIndex + 1} من {quizQuestions.length}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => setShowTopicContext((v) => !v)}
-                        className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-black flex items-center gap-1 cursor-pointer"
-                      >
-                        <span>معطيات الموضوع</span>
-                        {showTopicContext ? (
-                          <ChevronUp className="w-3.5 h-3.5" />
-                        ) : (
-                          <ChevronDown className="w-3.5 h-3.5" />
-                        )}
-                      </button>
+                      {quizQuestions[quizIndex].examYear && (
+                        <span className="px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[10px] font-black inline-flex items-center gap-0.5">
+                          <Calendar className="w-2.5 h-2.5" />
+                          {quizQuestions[quizIndex].examYear === '2026'
+                            ? 'مقترح 2026'
+                            : `دورة ${quizQuestions[quizIndex].examYear}`}
+                        </span>
+                      )}
+                      {customQuestionIdSet.has(quizQuestions[quizIndex].id) && (
+                        <span className="px-2 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-black">
+                          مضاف
+                        </span>
+                      )}
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => startQuizForSubject(activeSubject)}
+                      className="px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>خلط الأسئلة</span>
+                    </button>
                   </div>
 
-                  {showTopicContext && (
-                    <ul className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
-                      {ex.tasks.map((task, tIdx) => (
-                        <li
-                          key={tIdx}
-                          dir="auto"
-                          className="text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300 leading-relaxed"
-                        >
-                          {task}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
+                  <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full bg-blue-600 transition-all duration-300"
+                      style={{
+                        width: `${Math.round(((quizIndex + 1) / quizQuestions.length) * 100)}%`,
+                      }}
+                    />
+                  </div>
 
-                {/* Main Topic Solving Card OR Result + Full Solution */}
-                <div className="rounded-[2rem] p-5 sm:p-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-5">
-                  {topicCompleted ? (
-                    <div className="space-y-6">
-                      {/* Final Result Banner */}
-                      <div className="p-6 rounded-3xl bg-slate-50 dark:bg-slate-950 border-2 border-blue-600 text-center space-y-4 shadow-md">
-                        <Trophy className="w-12 h-12 text-blue-600 dark:text-blue-400 mx-auto" />
-                        <div className="space-y-1.5">
-                          <h3 className="text-lg font-black text-slate-900 dark:text-white">
-                            أتممت حل {ex.title}
-                          </h3>
-                          <p className="text-base font-black text-blue-600 dark:text-blue-400 tabular-nums">
-                            النتيجة النهائية: {topicStats.scoreOutOf20} / 20 ({topicStats.correct} من {topicStats.total})
-                          </p>
-                          <div className="pt-1">
-                            <span
-                              className={`inline-block px-3.5 py-1 rounded-xl border text-xs font-black ${getScoreBadge(topicStats.scoreNum).classes}`}
-                            >
-                              التقييم: {getScoreBadge(topicStats.scoreNum).label}
-                            </span>
-                          </div>
-                        </div>
+                  <h3 className="text-sm sm:text-base font-black text-slate-900 dark:text-white leading-relaxed">
+                    {quizQuestions[quizIndex].prompt}
+                  </h3>
 
-                        <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
-                          {shuffledExercises.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={handleRotateExerciseTopic}
-                              className="min-h-[46px] px-5 py-2.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-black flex items-center gap-2 cursor-pointer"
-                            >
-                              <BookOpen className="w-4 h-4" />
-                              <span>حل الموضوع التالي</span>
-                            </button>
-                          )}
-
-                          <button
-                            type="button"
-                            onClick={handleRefreshTopicQuestions}
-                            className="min-h-[46px] px-5 py-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-black flex items-center gap-2 cursor-pointer"
-                          >
-                            <RotateCcw className="w-4 h-4" />
-                            <span>إعادة حل الموضوع بأسئلة متجددة</span>
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Revealed Model Solution Steps for the Topic */}
-                      <div className="p-5 rounded-3xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-800 space-y-2.5">
-                        <h3 className="text-sm font-black text-emerald-900 dark:text-emerald-200 flex items-center gap-2">
-                          <CheckCircle2 className="w-4 h-4 shrink-0" />
-                          <span>عناصر الحل النموذجي للموضوع:</span>
-                        </h3>
-                        <ul className="space-y-2">
-                          {ex.solutionSteps.map((st, sIdx) => (
-                            <li
-                              key={sIdx}
-                              dir="auto"
-                              className="text-xs sm:text-sm font-semibold text-emerald-950 dark:text-emerald-100 leading-relaxed"
-                            >
-                              {st}
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-
-                      {/* Full Question-by-Question Solution & Correction */}
-                      <div className="space-y-3">
-                        <h3 className="text-sm font-black text-slate-900 dark:text-white px-1">
-                          التصحيح والحل الكامل لأسئلة الموضوع ({activeTopicQuestions.length} سؤال):
-                        </h3>
-                        {activeTopicQuestions.map((q, idx) => {
-                          const chosenIdx = topicAnswers[q.id];
-                          const isRight = chosenIdx === q.correctIndex;
-                          return (
-                            <div
-                              key={q.id}
-                              className={`p-4 rounded-2xl border space-y-2 ${
-                                isRight
-                                  ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-300 dark:border-emerald-800'
-                                  : 'bg-red-50/70 dark:bg-red-950/25 border-red-300 dark:border-red-800'
-                              }`}
-                            >
-                              <div className="flex items-start justify-between gap-2">
-                                <p dir="auto" className="text-xs sm:text-sm font-black text-slate-900 dark:text-white">
-                                  {idx + 1}. {q.prompt}
-                                </p>
-                                {isRight ? (
-                                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                                ) : (
-                                  <XCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                                )}
-                              </div>
-                              <div className="text-xs space-y-1">
-                                {!isRight && chosenIdx !== undefined && (
-                                  <p dir="auto" className="font-bold text-red-700 dark:text-red-300">
-                                    إجابتك: {q.options[chosenIdx]}
-                                  </p>
-                                )}
-                                <p dir="auto" className="font-black text-emerald-700 dark:text-emerald-300">
-                                  الحل الصحيح: {q.options[q.correctIndex]}
-                                </p>
-                                <p dir="auto" className="font-semibold text-slate-700 dark:text-slate-300 leading-relaxed">
-                                  {q.explanation}
-                                </p>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
+                  {quizQuestions[quizIndex].imageUrl && (
+                    <div className="overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
+                      <img
+                        src={quizQuestions[quizIndex].imageUrl}
+                        alt="صورة السؤال"
+                        loading="lazy"
+                        className="w-full max-h-64 object-contain mx-auto"
+                      />
                     </div>
-                  ) : (
-                    currentTopicQuestion && (() => {
-                      const chosenIdx = topicAnswers[currentTopicQuestion.id];
-                      const hasChosen = chosenIdx !== undefined;
+                  )}
+
+                  <div className="space-y-2">
+                    {quizQuestions[quizIndex].options.map((opt, idx) => {
+                      const isPicked = selectedAnswer === idx;
+                      const isCorrect = idx === quizQuestions[quizIndex].correctIndex;
+                      let stateClass =
+                        'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 hover:bg-blue-50 dark:hover:bg-blue-950/30';
+
+                      if (selectedAnswer !== null) {
+                        if (isCorrect) {
+                          stateClass =
+                            'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-500 text-emerald-900 dark:text-emerald-200';
+                        } else if (isPicked) {
+                          stateClass =
+                            'bg-red-50 dark:bg-red-950/60 border-red-500 text-red-900 dark:text-red-200';
+                        } else {
+                          stateClass =
+                            'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-400 opacity-70';
+                        }
+                      }
 
                       return (
-                        <div className="space-y-4">
-                          {/* Progress Bar (No spoilers while solving) */}
-                          <div className="space-y-2">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs sm:text-sm font-black text-slate-700 dark:text-slate-200 tabular-nums">
-                                السؤال {topicQuestionIndex + 1} من {totalTopicQuestions}
-                              </span>
-                              <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                                تظهر النتيجة والحل بعد إنهاء كل الأسئلة
-                              </span>
-                            </div>
-                            <div className="w-full h-2.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                              <div
-                                className="h-full rounded-full bg-blue-600 transition-all duration-300"
-                                style={{ width: `${topicProgressPercent}%` }}
-                              />
-                            </div>
-                          </div>
-
-                          {/* Question Prompt */}
-                          <div className="p-5 sm:p-6 rounded-2xl bg-slate-50 dark:bg-slate-950 border-2 border-blue-600 shadow-xs text-center">
-                            <h3
-                              dir="auto"
-                              className="text-base sm:text-lg font-black text-slate-900 dark:text-white leading-relaxed"
-                            >
-                              {currentTopicQuestion.prompt}
-                            </h3>
-                          </div>
-
-                          {/* 4 Selectable Options (highlight student's selection only, NO right/wrong spoilers) */}
-                          <div className="space-y-3 pt-1">
-                            {currentTopicQuestion.options.map((opt, oIdx) => {
-                              const isSelected = chosenIdx === oIdx;
-                              return (
-                                <button
-                                  key={oIdx}
-                                  type="button"
-                                  onClick={() => handleTopicAnswerSelect(currentTopicQuestion.id, oIdx)}
-                                  dir="auto"
-                                  className={`w-full min-h-[54px] px-5 py-3 rounded-2xl border-2 text-center text-sm sm:text-base font-black shadow-xs flex items-center justify-center gap-2.5 transition-all cursor-pointer active:scale-[0.99] ${
-                                    isSelected
-                                      ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-600 text-blue-900 dark:text-sky-200 shadow-sm'
-                                      : 'bg-white hover:bg-blue-50/60 dark:bg-slate-950 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100'
-                                  }`}
-                                >
-                                  <span>{opt}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
-
-                          {topicAnswerWarning && !hasChosen && (
-                            <div className="p-3 rounded-2xl bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 text-xs font-black flex items-center justify-center gap-2 text-center">
-                              <AlertCircle className="w-4 h-4 shrink-0" />
-                              <span>
-                                {topicQuestionIndex + 1 < totalTopicQuestions
-                                  ? 'يرجى اختيار إجابة قبل الانتقال إلى السؤال التالي.'
-                                  : 'يرجى اختيار إجابة قبل إنهاء الموضوع وعرض النتيجة والحل.'}
-                              </span>
-                            </div>
+                        <button
+                          key={`${quizQuestions[quizIndex].id}-${idx}`}
+                          type="button"
+                          disabled={selectedAnswer !== null}
+                          onClick={() => handleAnswer(idx)}
+                          className={`w-full p-3.5 rounded-2xl border-2 text-right text-xs sm:text-sm font-bold flex items-center justify-between gap-2 transition-all cursor-pointer disabled:cursor-default ${stateClass}`}
+                        >
+                          <span>{opt}</span>
+                          {selectedAnswer !== null && isCorrect && (
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                           )}
-
-                          {/* Navigation Buttons */}
-                          <div className="flex items-center gap-2.5 pt-2">
-                            {topicQuestionIndex > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setTopicAnswerWarning(false);
-                                  setTopicQuestionIndex((i) => Math.max(0, i - 1));
-                                }}
-                                className="min-h-[52px] px-5 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 font-black text-sm cursor-pointer shrink-0"
-                              >
-                                السابق
-                              </button>
-                            )}
-
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (!hasChosen) {
-                                  setTopicAnswerWarning(true);
-                                  return;
-                                }
-                                setTopicAnswerWarning(false);
-                                if (topicQuestionIndex + 1 < totalTopicQuestions) {
-                                  setTopicQuestionIndex((i) => i + 1);
-                                } else {
-                                  const allAnswered = activeTopicQuestions.every(
-                                    (q) => q.id in topicAnswers
-                                  );
-                                  if (!allAnswered) {
-                                    setTopicAnswerWarning(true);
-                                    return;
-                                  }
-                                  setTopicCompleted(true);
-                                }
-                              }}
-                              className={`flex-1 min-h-[52px] rounded-2xl font-black text-sm sm:text-base shadow-md transition-all ${
-                                hasChosen
-                                  ? 'bg-blue-600 hover:bg-blue-700 text-white cursor-pointer'
-                                  : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-300 dark:border-slate-700 cursor-not-allowed'
-                              }`}
-                            >
-                              {topicQuestionIndex + 1 < totalTopicQuestions
-                                ? 'التالي'
-                                : 'إنهاء الموضوع وعرض النتيجة والحل'}
-                            </button>
-                          </div>
-                        </div>
+                          {selectedAnswer !== null && isPicked && !isCorrect && (
+                            <XCircle className="w-4 h-4 text-red-600 shrink-0" />
+                          )}
+                        </button>
                       );
-                    })()
+                    })}
+                  </div>
+
+                  {selectedAnswer !== null && (
+                    <div className="p-3.5 rounded-2xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 space-y-2">
+                      <span className="text-[11px] font-black text-blue-800 dark:text-sky-300 block">
+                        التفسير:
+                      </span>
+                      <p className="text-xs font-bold text-slate-800 dark:text-slate-200 leading-relaxed">
+                        {quizQuestions[quizIndex].explanation}
+                      </p>
+                      <div className="flex justify-end pt-1">
+                        <button
+                          type="button"
+                          onClick={handleNextQuestion}
+                          className="min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black cursor-pointer"
+                        >
+                          {quizIndex + 1 >= quizQuestions.length ? 'عرض النتيجة' : 'السؤال التالي'}
+                        </button>
+                      </div>
+                    </div>
                   )}
                 </div>
-
-                <div className="text-xs font-bold text-blue-600 dark:text-blue-400 text-center">
-                  {currentLevelDef.shortTitle}
-                  {currentStreamDef?.label ? ` · ${currentStreamDef.label}` : ''}
-                </div>
-              </div>
-            );
-          })()}
+              ) : null}
+            </div>
+          )}
         </div>
       )}
-
-      {/* Custom Websites, Texts & Images Added to App Topics Section */}
-      {editor.entries.length > 0 && (
-        <div className="flex flex-col items-center">
-          <SectionCustomEntriesList
-            entries={editor.entries}
-            isAdmin={editor.isAdmin}
-            isEditMode={editor.isEditMode}
-            onOpenSite={(url) => onOpenSite?.(url)}
-            onShowInfo={onShowInfo}
-            onEditEntry={(entry) =>
-              editor.setEntryModal({ isOpen: true, initialType: entry.type, editingEntry: entry })
-            }
-            onDeleteEntry={(id) => customization?.onDeleteCustomEntry(id)}
-            onMoveEntry={(id, dir) => customization?.onMoveCustomEntry(id, dir)}
-          />
-        </div>
-      )}
-
-      <ButtonEditModal
-        target={editor.editingButton}
-        currentOverride={editor.editingButton ? editor.overrides[editor.editingButton.id] : undefined}
-        onSave={(id, next) => customization?.onSaveButtonOverride(id, next)}
-        onReset={(id) => customization?.onResetButtonOverride(id)}
-        onClose={() => editor.setEditingButton(null)}
-      />
 
       <SectionEntryModal
         isOpen={editor.entryModal.isOpen}
@@ -1237,8 +1050,8 @@ export const AppTopicsPage: React.FC<AppTopicsPageProps> = ({
       <SectionHeaderEditModal
         isOpen={editor.isHeaderModalOpen}
         current={editor.sectionHeader}
-        defaultTitle="بنك المواضيع والأسئلة"
-        defaultSubtitle=""
+        defaultTitle="مواضيع وأسئلة التطبيق"
+        defaultSubtitle="مصنّفة بدقة حسب كل سنة وشعبة وتخصص منفرد"
         onSave={(next) => customization?.onSaveSectionHeader?.(next)}
         onReset={() => customization?.onResetSectionHeader?.()}
         onClose={() => editor.setIsHeaderModalOpen(false)}

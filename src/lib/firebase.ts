@@ -4,6 +4,7 @@ import {
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
+  memoryLocalCache,
   collection,
   doc,
   getDoc,
@@ -26,16 +27,32 @@ export const ADMIN_EMAIL = 'ogemezur61@gmail.com';
 
 const app = initializeApp(firebaseConfig);
 
-export const db = initializeFirestore(
-  app,
-  {
-    localCache: persistentLocalCache({
-      tabManager: persistentMultipleTabManager(),
-    }),
-    experimentalForceLongPolling: true,
-  },
-  firebaseConfig.firestoreDatabaseId
-);
+function createFirestoreDb() {
+  const localCache = (() => {
+    try {
+      if (typeof window !== 'undefined' && !('indexedDB' in window)) {
+        return memoryLocalCache();
+      }
+      return persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      });
+    } catch (err) {
+      console.warn('Persistent Firestore cache unavailable, falling back to memory cache:', err);
+      return memoryLocalCache();
+    }
+  })();
+
+  return initializeFirestore(
+    app,
+    {
+      localCache,
+      experimentalAutoDetectLongPolling: true,
+    },
+    firebaseConfig.firestoreDatabaseId
+  );
+}
+
+export const db = createFirestoreDb();
 
 export const auth = getAuth(app);
 
@@ -98,8 +115,11 @@ async function testConnection() {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.warn('Firestore operating in offline cache mode.');
+    if (error instanceof Error) {
+      const msg = error.message;
+      if (msg.includes('the client is offline') || msg.includes('Could not reach Cloud Firestore')) {
+        console.warn('Firestore operating in offline cache mode until connection recovers.');
+      }
     }
   }
 }
@@ -544,11 +564,22 @@ export interface RegisteredStudentItem {
   studentKey: string;
   displayName: string;
   levelBadge: string;
+  avatarData?: string;
   isOnline: boolean;
   lastActiveAt: Timestamp | null;
   lastActiveAtMs?: number;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
+}
+
+const VALID_AVATAR_REGEX = /^(preset:[a-z0-9-]+|data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+)$/;
+
+export function sanitizeAvatarData(raw?: string | null): string | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 16000) return undefined;
+  if (!VALID_AVATAR_REGEX.test(trimmed)) return undefined;
+  return trimmed;
 }
 
 export function deriveStudentKey(identifier: string): string {
@@ -585,6 +616,9 @@ export function subscribeToRegisteredStudents(
           studentKey: String(data.studentKey || d.id),
           displayName: String(data.displayName || 'طالب مسجل'),
           levelBadge: String(data.levelBadge || 'متعلم ONEFD'),
+          avatarData: sanitizeAvatarData(
+            typeof data.avatarData === 'string' ? data.avatarData : undefined
+          ),
           isOnline: Boolean(data.isOnline),
           lastActiveAt: lastTs,
           lastActiveAtMs: lastTs?.toMillis?.() ?? Date.now(),
@@ -608,11 +642,13 @@ export async function upsertRegisteredStudent(params: {
   studentKey: string;
   displayName: string;
   levelBadge?: string;
+  avatarData?: string;
   isOnline: boolean;
 }) {
   const cleanKey = params.studentKey.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
   const cleanName = params.displayName.trim().slice(0, 80);
   const cleanLevel = (params.levelBadge || 'متعلم ONEFD').trim().slice(0, 40) || 'متعلم ONEFD';
+  const cleanAvatar = sanitizeAvatarData(params.avatarData);
 
   if (cleanKey.length < 4) {
     throw new Error('معرّف الطالب غير صالح.');
@@ -625,26 +661,30 @@ export async function upsertRegisteredStudent(params: {
   const path = `registered_students/${cleanKey}`;
 
   const getServerOrCachedSnap = async () => {
-    try {
-      return await getDocFromServer(docRef);
-    } catch {
-      return await getDoc(docRef);
-    }
+    return await getDoc(docRef);
+  };
+
+  const withAvatar = (obj: Record<string, unknown>) => {
+    if (cleanAvatar) obj.avatarData = cleanAvatar;
+    return obj;
   };
 
   try {
     const snap = await getServerOrCachedSnap();
     if (!snap.exists()) {
       try {
-        await setDoc(docRef, {
-          studentKey: cleanKey,
-          displayName: cleanName,
-          levelBadge: cleanLevel,
-          isOnline: params.isOnline,
-          lastActiveAt: serverTimestamp(),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        await setDoc(
+          docRef,
+          withAvatar({
+            studentKey: cleanKey,
+            displayName: cleanName,
+            levelBadge: cleanLevel,
+            isOnline: params.isOnline,
+            lastActiveAt: serverTimestamp(),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
       } catch (writeErr) {
         const msg = writeErr instanceof Error ? writeErr.message : String(writeErr);
         if (msg.includes('permission') || msg.includes('PERMISSION_DENIED')) {
@@ -652,23 +692,29 @@ export async function upsertRegisteredStudent(params: {
           if (retrySnap.exists()) {
             const existingData = retrySnap.data();
             if (existingData?.createdAt && existingData?.studentKey === cleanKey) {
-              await updateDoc(docRef, {
-                displayName: cleanName,
-                levelBadge: cleanLevel,
-                isOnline: params.isOnline,
-                lastActiveAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              });
+              await updateDoc(
+                docRef,
+                withAvatar({
+                  displayName: cleanName,
+                  levelBadge: cleanLevel,
+                  isOnline: params.isOnline,
+                  lastActiveAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                })
+              );
             } else {
-              await setDoc(docRef, {
-                studentKey: cleanKey,
-                displayName: cleanName,
-                levelBadge: cleanLevel,
-                isOnline: params.isOnline,
-                lastActiveAt: serverTimestamp(),
-                createdAt: existingData?.createdAt || serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              });
+              await setDoc(
+                docRef,
+                withAvatar({
+                  studentKey: cleanKey,
+                  displayName: cleanName,
+                  levelBadge: cleanLevel,
+                  isOnline: params.isOnline,
+                  lastActiveAt: serverTimestamp(),
+                  createdAt: existingData?.createdAt || serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                })
+              );
             }
             return cleanKey;
           }
@@ -678,23 +724,29 @@ export async function upsertRegisteredStudent(params: {
     } else {
       const existingData = snap.data();
       if (existingData?.createdAt && existingData?.studentKey === cleanKey) {
-        await updateDoc(docRef, {
-          displayName: cleanName,
-          levelBadge: cleanLevel,
-          isOnline: params.isOnline,
-          lastActiveAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        await updateDoc(
+          docRef,
+          withAvatar({
+            displayName: cleanName,
+            levelBadge: cleanLevel,
+            isOnline: params.isOnline,
+            lastActiveAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
       } else {
-        await setDoc(docRef, {
-          studentKey: cleanKey,
-          displayName: cleanName,
-          levelBadge: cleanLevel,
-          isOnline: params.isOnline,
-          lastActiveAt: serverTimestamp(),
-          createdAt: existingData?.createdAt || serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        await setDoc(
+          docRef,
+          withAvatar({
+            studentKey: cleanKey,
+            displayName: cleanName,
+            levelBadge: cleanLevel,
+            isOnline: params.isOnline,
+            lastActiveAt: serverTimestamp(),
+            createdAt: existingData?.createdAt || serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
       }
     }
     return cleanKey;
@@ -709,12 +761,7 @@ export async function updateStudentPresenceOnly(studentKey: string, isOnline: bo
   const docRef = doc(db, 'registered_students', cleanKey);
   const path = `registered_students/${cleanKey}`;
   try {
-    let snap;
-    try {
-      snap = await getDocFromServer(docRef);
-    } catch {
-      snap = await getDoc(docRef);
-    }
+    const snap = await getDoc(docRef);
     if (!snap.exists()) return;
     const existingData = snap.data();
     if (!existingData?.createdAt || existingData?.studentKey !== cleanKey) {
@@ -748,6 +795,580 @@ export async function removeRegisteredStudent(studentKey: string) {
   const path = `registered_students/${cleanKey}`;
   try {
     await deleteDoc(doc(db, 'registered_students', cleanKey));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export type BuiltInChatRoomId = 'general' | 'middle' | 'secondary' | 'bac';
+export type ChatRoomId = BuiltInChatRoomId | (string & {});
+
+export type ChatGroupScope =
+  | 'all'
+  | 'middle'
+  | 'secondary'
+  | '1am'
+  | '2am'
+  | '3am'
+  | '4am'
+  | '1as'
+  | '2as'
+  | '3as';
+
+export interface ChatGroupItem {
+  id: string;
+  name: string;
+  description?: string;
+  scope: ChatGroupScope;
+  accent: string;
+  creatorKey: string;
+  creatorName: string;
+  authorUid?: string;
+  createdAt: Timestamp | null;
+  createdAtMs?: number;
+}
+
+export interface ChatMessageItem {
+  id: string;
+  roomId: ChatRoomId;
+  senderKey: string;
+  senderName: string;
+  senderLevel: string;
+  senderAvatar?: string;
+  text: string;
+  authorUid?: string;
+  createdAt: Timestamp | null;
+  createdAtMs?: number;
+}
+
+export type ExamYearValue = '2021' | '2022' | '2023' | '2024' | '2025' | '2026';
+
+const VALID_TOPIC_IMAGE_REGEX =
+  /^(https?:\/\/[^\s]+|data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+)$/;
+
+export function sanitizeTopicImage(raw?: string | null): string | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 80000) return undefined;
+  if (!VALID_TOPIC_IMAGE_REGEX.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+export function sanitizeExamYear(raw?: string | null): ExamYearValue | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const t = raw.trim();
+  if (t === '2021' || t === '2022' || t === '2023' || t === '2024' || t === '2025' || t === '2026') {
+    return t;
+  }
+  return undefined;
+}
+
+export interface CustomTopicItem {
+  id: string;
+  profileId: string;
+  subjectId: string;
+  title: string;
+  summary: string;
+  prompt: string;
+  solution: string;
+  difficulty: 'أساسي' | 'متوسط' | 'تطبيقي';
+  examYear?: ExamYearValue;
+  imageUrl?: string;
+  buttonLabel?: string;
+  buttonUrl?: string;
+  authorId: string;
+  createdAt: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface CustomQuestionItem {
+  id: string;
+  profileId: string;
+  subjectId: string;
+  prompt: string;
+  options: [string, string, string, string];
+  correctIndex: 0 | 1 | 2 | 3;
+  explanation: string;
+  examYear?: ExamYearValue;
+  imageUrl?: string;
+  authorId: string;
+  createdAt: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export function subscribeToChatGroups(
+  onData: (items: ChatGroupItem[]) => void,
+  onError?: (err: Error) => void
+) {
+  const path = 'chat_groups';
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(80));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: ChatGroupItem[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        const ts = (data.createdAt as Timestamp) || null;
+        return {
+          id: d.id,
+          name: String(data.name || 'مجموعة دراسية'),
+          description: data.description ? String(data.description) : undefined,
+          scope: (data.scope as ChatGroupScope) || 'all',
+          accent: String(data.accent || 'from-blue-600 to-sky-600'),
+          creatorKey: String(data.creatorKey || ''),
+          creatorName: String(data.creatorName || 'طالب'),
+          authorUid: typeof data.authorUid === 'string' ? data.authorUid : undefined,
+          createdAt: ts,
+          createdAtMs: ts?.toMillis?.() ?? Date.now(),
+        };
+      });
+      onData(items);
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    }
+  );
+}
+
+export async function createChatGroup(params: {
+  name: string;
+  description?: string;
+  scope: ChatGroupScope;
+  accent: string;
+  creatorKey: string;
+  creatorName: string;
+}): Promise<string> {
+  const cleanName = params.name.trim().slice(0, 60);
+  const cleanDesc = params.description?.trim().slice(0, 160);
+  const cleanKey = params.creatorKey.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  const cleanCreator = params.creatorName.trim().slice(0, 80);
+  const cleanAccent = params.accent.trim().slice(0, 60) || 'from-blue-600 to-sky-600';
+
+  if (cleanName.length < 2) throw new Error('يرجى كتابة اسم صالح للمجموعة (حرفان على الأقل).');
+  if (cleanKey.length < 4) throw new Error('يرجى إعداد ملف الطالب أولاً.');
+  if (cleanCreator.length < 2) throw new Error('يرجى إدخال اسم الطالب أولاً.');
+
+  const groupId = `grp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const path = `chat_groups/${groupId}`;
+  const docData: Record<string, unknown> = {
+    name: cleanName,
+    scope: params.scope,
+    accent: cleanAccent,
+    creatorKey: cleanKey,
+    creatorName: cleanCreator,
+    createdAt: serverTimestamp(),
+  };
+  if (cleanDesc) {
+    docData.description = cleanDesc;
+  }
+  if (auth.currentUser?.uid) {
+    docData.authorUid = auth.currentUser.uid;
+  }
+
+  try {
+    await setDoc(doc(db, 'chat_groups', groupId), docData);
+    return groupId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteChatGroup(groupId: string) {
+  const cleanId = groupId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  const path = `chat_groups/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, 'chat_groups', cleanId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToChatMessages(
+  roomId: ChatRoomId,
+  onData: (items: ChatMessageItem[]) => void,
+  onError?: (err: Error) => void
+) {
+  const path = 'chat_messages';
+  const q = query(
+    collection(db, path),
+    orderBy('createdAt', 'desc'),
+    limit(200)
+  );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: ChatMessageItem[] = snapshot.docs
+        .map((d) => {
+          const data = d.data();
+          const ts = (data.createdAt as Timestamp) || null;
+          return {
+            id: d.id,
+            roomId: String(data.roomId || 'general'),
+            senderKey: String(data.senderKey || ''),
+            senderName: String(data.senderName || 'طالب'),
+            senderLevel: String(data.senderLevel || 'متعلم ONEFD'),
+            senderAvatar: sanitizeAvatarData(
+              typeof data.senderAvatar === 'string' ? data.senderAvatar : undefined
+            ),
+            text: String(data.text || ''),
+            authorUid: typeof data.authorUid === 'string' ? data.authorUid : undefined,
+            createdAt: ts,
+            createdAtMs: ts?.toMillis?.() ?? Date.now(),
+          };
+        })
+        .filter((item) => item.roomId === roomId)
+        .slice(0, 80)
+        .reverse();
+      onData(items);
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    }
+  );
+}
+
+export async function sendChatMessage(params: {
+  roomId: ChatRoomId;
+  senderKey: string;
+  senderName: string;
+  senderLevel: string;
+  senderAvatar?: string;
+  text: string;
+}): Promise<string> {
+  const cleanRoom = params.roomId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  const cleanKey = params.senderKey.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  const cleanName = params.senderName.trim().slice(0, 80);
+  const cleanLevel = (params.senderLevel || 'متعلم ONEFD').trim().slice(0, 40) || 'متعلم ONEFD';
+  const cleanAvatar = sanitizeAvatarData(params.senderAvatar);
+  const cleanText = params.text.trim().slice(0, 500);
+
+  if (cleanRoom.length < 1) throw new Error('معرّف الغرفة غير صالح.');
+  if (cleanKey.length < 4) throw new Error('يرجى إعداد ملف الطالب أولاً.');
+  if (cleanName.length < 2) throw new Error('يرجى إدخال اسم صالح (حرفان على الأقل).');
+  if (cleanText.length < 1) throw new Error('لا يمكن إرسال رسالة فارغة.');
+
+  const msgId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const path = `chat_messages/${msgId}`;
+  const docData: Record<string, unknown> = {
+    roomId: cleanRoom,
+    senderKey: cleanKey,
+    senderName: cleanName,
+    senderLevel: cleanLevel,
+    text: cleanText,
+    createdAt: serverTimestamp(),
+  };
+  if (cleanAvatar) {
+    docData.senderAvatar = cleanAvatar;
+  }
+  if (auth.currentUser?.uid) {
+    docData.authorUid = auth.currentUser.uid;
+  }
+
+  try {
+    await setDoc(doc(db, 'chat_messages', msgId), docData);
+    return msgId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteChatMessage(messageId: string) {
+  const cleanId = messageId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  const path = `chat_messages/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, 'chat_messages', cleanId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToCustomTopics(
+  onData: (items: CustomTopicItem[]) => void,
+  onError?: (err: Error) => void
+) {
+  const path = 'custom_topics';
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(200));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: CustomTopicItem[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        const diff = data.difficulty;
+        const validDiff: 'أساسي' | 'متوسط' | 'تطبيقي' =
+          diff === 'متوسط' || diff === 'تطبيقي' ? diff : 'أساسي';
+        return {
+          id: d.id,
+          profileId: String(data.profileId || ''),
+          subjectId: String(data.subjectId || ''),
+          title: String(data.title || ''),
+          summary: String(data.summary || ''),
+          prompt: String(data.prompt || ''),
+          solution: String(data.solution || ''),
+          difficulty: validDiff,
+          examYear: sanitizeExamYear(typeof data.examYear === 'string' ? data.examYear : undefined),
+          imageUrl: sanitizeTopicImage(typeof data.imageUrl === 'string' ? data.imageUrl : undefined),
+          buttonLabel: typeof data.buttonLabel === 'string' && data.buttonLabel.trim() ? data.buttonLabel.trim().slice(0, 80) : undefined,
+          buttonUrl: typeof data.buttonUrl === 'string' ? (normalizeSafeUrl(data.buttonUrl) || undefined) : undefined,
+          authorId: String(data.authorId || ''),
+          createdAt: (data.createdAt as Timestamp) || null,
+          updatedAt: (data.updatedAt as Timestamp) || null,
+        };
+      });
+      onData(items);
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    }
+  );
+}
+
+export async function saveCustomTopic(params: {
+  id?: string;
+  profileId: string;
+  subjectId: string;
+  title: string;
+  summary: string;
+  prompt: string;
+  solution: string;
+  difficulty: 'أساسي' | 'متوسط' | 'تطبيقي';
+  examYear?: string;
+  imageUrl?: string;
+  buttonLabel?: string;
+  buttonUrl?: string;
+}): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('يجب تسجيل الدخول بحساب المشرف أولاً.');
+
+  const profileId = params.profileId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40);
+  const subjectId = params.subjectId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  const title = params.title.trim().slice(0, 140);
+  const summary = params.summary.trim().slice(0, 400);
+  const prompt = params.prompt.trim().slice(0, 500);
+  const solution = params.solution.trim().slice(0, 800);
+  const examYear = sanitizeExamYear(params.examYear);
+  const imageUrl = sanitizeTopicImage(params.imageUrl);
+  const buttonUrl = params.buttonUrl ? normalizeSafeUrl(params.buttonUrl) || undefined : undefined;
+  const buttonLabel = buttonUrl && params.buttonLabel ? params.buttonLabel.trim().slice(0, 80) : undefined;
+
+  if (params.imageUrl && params.imageUrl.trim() && !imageUrl) {
+    throw new Error('صيغة الصورة غير صالحة أو حجمها كبير جداً. استخدم صورة أصغر أو رابط https صالح.');
+  }
+  if (title.length < 2 || summary.length < 2 || prompt.length < 2 || solution.length < 2) {
+    throw new Error('يرجى ملء جميع حقول الموضوع بشكل صحيح.');
+  }
+
+  if (params.id) {
+    const cleanId = params.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+    const path = `custom_topics/${cleanId}`;
+    try {
+      await updateDoc(doc(db, 'custom_topics', cleanId), {
+        profileId,
+        subjectId,
+        title,
+        summary,
+        prompt,
+        solution,
+        difficulty: params.difficulty,
+        examYear: examYear ? examYear : deleteField(),
+        imageUrl: imageUrl ? imageUrl : deleteField(),
+        buttonLabel: buttonLabel ? buttonLabel : deleteField(),
+        buttonUrl: buttonUrl ? buttonUrl : deleteField(),
+        updatedAt: serverTimestamp(),
+      });
+      return cleanId;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+
+  const topicId = `ctop_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const path = `custom_topics/${topicId}`;
+  const docData: Record<string, unknown> = {
+    profileId,
+    subjectId,
+    title,
+    summary,
+    prompt,
+    solution,
+    difficulty: params.difficulty,
+    authorId: user.uid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (examYear) docData.examYear = examYear;
+  if (imageUrl) docData.imageUrl = imageUrl;
+  if (buttonUrl) {
+    docData.buttonUrl = buttonUrl;
+    if (buttonLabel) docData.buttonLabel = buttonLabel;
+  }
+
+  try {
+    await setDoc(doc(db, 'custom_topics', topicId), docData);
+    return topicId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteCustomTopic(topicId: string) {
+  const cleanId = topicId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  const path = `custom_topics/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, 'custom_topics', cleanId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToCustomQuestions(
+  onData: (items: CustomQuestionItem[]) => void,
+  onError?: (err: Error) => void
+) {
+  const path = 'custom_questions';
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(300));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: CustomQuestionItem[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        const rawOpts = Array.isArray(data.options) ? data.options.map((x) => String(x || '')) : [];
+        const padded: [string, string, string, string] = [
+          rawOpts[0] || '',
+          rawOpts[1] || '',
+          rawOpts[2] || '',
+          rawOpts[3] || '',
+        ];
+        const ci = Number(data.correctIndex);
+        const safeCi: 0 | 1 | 2 | 3 = ci === 1 || ci === 2 || ci === 3 ? ci : 0;
+        return {
+          id: d.id,
+          profileId: String(data.profileId || ''),
+          subjectId: String(data.subjectId || ''),
+          prompt: String(data.prompt || ''),
+          options: padded,
+          correctIndex: safeCi,
+          explanation: String(data.explanation || ''),
+          examYear: sanitizeExamYear(typeof data.examYear === 'string' ? data.examYear : undefined),
+          imageUrl: sanitizeTopicImage(typeof data.imageUrl === 'string' ? data.imageUrl : undefined),
+          authorId: String(data.authorId || ''),
+          createdAt: (data.createdAt as Timestamp) || null,
+          updatedAt: (data.updatedAt as Timestamp) || null,
+        };
+      });
+      onData(items);
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    }
+  );
+}
+
+export async function saveCustomQuestion(params: {
+  id?: string;
+  profileId: string;
+  subjectId: string;
+  prompt: string;
+  options: [string, string, string, string];
+  correctIndex: 0 | 1 | 2 | 3;
+  explanation: string;
+  examYear?: string;
+  imageUrl?: string;
+}): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('يجب تسجيل الدخول بحساب المشرف أولاً.');
+
+  const profileId = params.profileId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40);
+  const subjectId = params.subjectId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  const prompt = params.prompt.trim().slice(0, 400);
+  const options = params.options.map((o) => o.trim().slice(0, 200)) as [
+    string,
+    string,
+    string,
+    string,
+  ];
+  const explanation = params.explanation.trim().slice(0, 500);
+  const examYear = sanitizeExamYear(params.examYear);
+  const imageUrl = sanitizeTopicImage(params.imageUrl);
+
+  if (params.imageUrl && params.imageUrl.trim() && !imageUrl) {
+    throw new Error('صيغة الصورة غير صالحة أو حجمها كبير جداً. استخدم صورة أصغر أو رابط https صالح.');
+  }
+  if (prompt.length < 2 || explanation.length < 2) {
+    throw new Error('يرجى كتابة نص السؤال والشرح بشكل صحيح.');
+  }
+  if (options.some((o) => o.length < 1)) {
+    throw new Error('يرجى ملء جميع الخيارات الأربعة.');
+  }
+
+  if (params.id) {
+    const cleanId = params.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+    const path = `custom_questions/${cleanId}`;
+    try {
+      await updateDoc(doc(db, 'custom_questions', cleanId), {
+        profileId,
+        subjectId,
+        prompt,
+        options,
+        correctIndex: params.correctIndex,
+        explanation,
+        examYear: examYear ? examYear : deleteField(),
+        imageUrl: imageUrl ? imageUrl : deleteField(),
+        updatedAt: serverTimestamp(),
+      });
+      return cleanId;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+
+  const qId = `cq_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const path = `custom_questions/${qId}`;
+  const docData: Record<string, unknown> = {
+    profileId,
+    subjectId,
+    prompt,
+    options,
+    correctIndex: params.correctIndex,
+    explanation,
+    authorId: user.uid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (examYear) docData.examYear = examYear;
+  if (imageUrl) docData.imageUrl = imageUrl;
+
+  try {
+    await setDoc(doc(db, 'custom_questions', qId), docData);
+    return qId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteCustomQuestion(questionId: string) {
+  const cleanId = questionId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  const path = `custom_questions/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, 'custom_questions', cleanId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

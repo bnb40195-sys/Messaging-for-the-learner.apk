@@ -19,15 +19,17 @@ import {
   Check,
   ImagePlus,
   User,
+  MessageCircle,
 } from 'lucide-react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { DocumentsPage } from './components/DocumentsPage';
 import { HomeworkPage } from './components/HomeworkPage';
 import { PlatformsPage } from './components/PlatformsPage';
-import { AppTopicsPage } from './components/AppTopicsPage';
 import { RegionalCentersPage } from './components/RegionalCentersPage';
 import { PdfViewerModal } from './components/PdfViewerModal';
 import { StudentsDirectoryPage } from './components/StudentsDirectoryPage';
+import { StudentChatPage } from './components/StudentChatPage';
+import { AppTopicsPage } from './components/AppTopicsPage';
 import { MiddleSchoolPage } from './components/MiddleSchoolPage';
 import { SecondarySchoolPage } from './components/SecondarySchoolPage';
 import { LevelDetailPage } from './components/LevelDetailPage';
@@ -59,6 +61,7 @@ import {
   upsertRegisteredStudent,
   updateStudentPresenceOnly,
   removeRegisteredStudent,
+  sanitizeAvatarData,
   RegisteredStudentItem,
 } from './lib/firebase';
 import { AppLanguage, TRANSLATIONS } from './lib/i18n';
@@ -82,6 +85,7 @@ import {
   HeroOverride,
   HomeBlocksContentOverride,
   HomeCustomWidget,
+  InternalSectionOption,
   loadButtonOrders,
   loadButtonOverrides,
   loadHeroOverride,
@@ -108,6 +112,7 @@ import {
   SectionCustomEntriesList,
   SectionCustomizationContext,
   SectionEntryModal,
+  SectionNavProvider,
   useSectionEditor,
 } from './components/SectionCustomEditor';
 import {
@@ -130,9 +135,10 @@ type ScreenView =
   | 'documents'
   | 'homework'
   | 'platforms'
-  | 'app-topics'
   | 'centers'
   | 'students'
+  | 'app-topics'
+  | 'chat'
   | 'middle'
   | 'secondary'
   | 'level-detail'
@@ -463,26 +469,6 @@ export default function App() {
 
         let modified = next.length !== parsed.length;
 
-        const seededTopics = localStorage.getItem('onefd_app_topics_seeded');
-        if (
-          !seededTopics &&
-          !next.some((s) => s.id === 'app-topics' || s.targetValue === 'app-topics')
-        ) {
-          const topicsDef = DEFAULT_SECTIONS.find((s) => s.id === 'app-topics');
-          if (topicsDef) {
-            const platformsIdx = next.findIndex((s) => s.id === 'platforms');
-            if (platformsIdx >= 0) {
-              next.splice(platformsIdx + 1, 0, topicsDef);
-            } else {
-              next.push(topicsDef);
-            }
-            modified = true;
-          }
-        }
-        if (!seededTopics) {
-          localStorage.setItem('onefd_app_topics_seeded', '1');
-        }
-
         const seededCenters = localStorage.getItem('onefd_centers_seeded');
         if (
           !seededCenters &&
@@ -498,6 +484,36 @@ export default function App() {
           localStorage.setItem('onefd_centers_seeded', '1');
         }
 
+        const seededTopicsV2 = localStorage.getItem('onefd_topics_v2_seeded');
+        if (
+          !seededTopicsV2 &&
+          !next.some((s) => s.id === 'app-topics' || s.targetValue === 'app-topics')
+        ) {
+          const topicsDef = DEFAULT_SECTIONS.find((s) => s.id === 'app-topics');
+          if (topicsDef) {
+            next.push(topicsDef);
+            modified = true;
+          }
+        }
+        if (!seededTopicsV2) {
+          localStorage.setItem('onefd_topics_v2_seeded', '1');
+        }
+
+        const seededChatV1 = localStorage.getItem('onefd_chat_v1_seeded');
+        if (
+          !seededChatV1 &&
+          !next.some((s) => s.id === 'chat' || s.targetValue === 'chat')
+        ) {
+          const chatDef = DEFAULT_SECTIONS.find((s) => s.id === 'chat');
+          if (chatDef) {
+            next.push(chatDef);
+            modified = true;
+          }
+        }
+        if (!seededChatV1) {
+          localStorage.setItem('onefd_chat_v1_seeded', '1');
+        }
+
         if (
           modified ||
           next.some((s, i) => s.color !== parsed[i]?.color || s.desc !== parsed[i]?.desc)
@@ -506,8 +522,9 @@ export default function App() {
         }
         return next.length > 0 ? next : DEFAULT_SECTIONS;
       }
-      localStorage.setItem('onefd_app_topics_seeded', '1');
       localStorage.setItem('onefd_centers_seeded', '1');
+      localStorage.setItem('onefd_topics_v2_seeded', '1');
+      localStorage.setItem('onefd_chat_v1_seeded', '1');
       return DEFAULT_SECTIONS;
     } catch {
       return DEFAULT_SECTIONS;
@@ -917,6 +934,18 @@ export default function App() {
     }
   }, [myStudentKey, studentRegVersion]);
 
+  const mySavedAvatar = useMemo(() => {
+    if (!myStudentKey) return undefined;
+    try {
+      const stored = localStorage.getItem(`onefd_student_avatar_${myStudentKey}`);
+      const safe = sanitizeAvatarData(stored);
+      if (safe) return safe;
+    } catch {
+      // Ignore storage errors
+    }
+    return undefined;
+  }, [myStudentKey, studentRegVersion]);
+
   const hasRegisteredMyStudent = useMemo(() => {
     if (!myStudentKey) return false;
     try {
@@ -1074,6 +1103,7 @@ export default function App() {
         studentKey: myStudentKey,
         displayName: mySavedName,
         levelBadge: mySavedLevel,
+        avatarData: mySavedAvatar,
         isOnline: online,
         lastActiveAt: null,
         lastActiveAtMs: nowMs,
@@ -1085,6 +1115,7 @@ export default function App() {
         studentKey: myStudentKey,
         displayName: mySavedName,
         levelBadge: mySavedLevel,
+        avatarData: mySavedAvatar,
         isOnline: online,
       }).catch(() => {});
     };
@@ -1117,16 +1148,26 @@ export default function App() {
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('pagehide', handlePageHide);
     };
-  }, [myStudentKey, hasRegisteredMyStudent, mySavedName, mySavedLevel, deletedStudentKeys]);
+  }, [myStudentKey, hasRegisteredMyStudent, mySavedName, mySavedLevel, mySavedAvatar, deletedStudentKeys]);
 
-  const handleSaveMyStudentProfile = async (name: string, levelBadge: string) => {
+  const handleSaveMyStudentProfile = async (
+    name: string,
+    levelBadge: string,
+    avatarData?: string
+  ) => {
     if (!myStudentKey) return;
     const cleanName = name.trim().slice(0, 80);
     const cleanLevel = levelBadge.trim().slice(0, 40) || 'متعلم ONEFD';
+    const cleanAvatar = sanitizeAvatarData(avatarData);
     try {
       localStorage.setItem(`onefd_student_name_${myStudentKey}`, cleanName);
       localStorage.setItem(`onefd_student_level_${myStudentKey}`, cleanLevel);
       localStorage.setItem(`onefd_student_registered_${myStudentKey}`, '1');
+      if (cleanAvatar) {
+        localStorage.setItem(`onefd_student_avatar_${myStudentKey}`, cleanAvatar);
+      } else if (avatarData === undefined) {
+        localStorage.removeItem(`onefd_student_avatar_${myStudentKey}`);
+      }
       localStorage.removeItem(`onefd_student_onboarding_skip_${myStudentKey}`);
     } catch {
       // Ignore storage errors
@@ -1151,6 +1192,7 @@ export default function App() {
       studentKey: myStudentKey,
       displayName: cleanName,
       levelBadge: cleanLevel,
+      avatarData: cleanAvatar,
       isOnline: true,
       lastActiveAt: null,
       lastActiveAtMs: nowMs,
@@ -1163,6 +1205,7 @@ export default function App() {
         studentKey: myStudentKey,
         displayName: cleanName,
         levelBadge: cleanLevel,
+        avatarData: cleanAvatar,
         isOnline: true,
       });
     } catch {
@@ -1317,6 +1360,7 @@ export default function App() {
       'homework',
       'platforms',
       'app-topics',
+      'chat',
       'centers',
       'students',
       'middle',
@@ -1356,6 +1400,38 @@ export default function App() {
     saveShowInlineAdminTools(show);
   };
 
+  const availableInternalSections: InternalSectionOption[] = useMemo(() => {
+    const builtIn: InternalSectionOption[] = [
+      { key: 'view:home', label: 'الصفحة الرئيسية', group: 'الأقسام الأساسية' },
+      { key: 'view:platforms', label: 'المنصات الرسمية', group: 'الأقسام الأساسية' },
+      { key: 'view:registration', label: 'التسجيلات', group: 'الأقسام الأساسية' },
+      { key: 'view:documents', label: 'الوثائق والملفات', group: 'الأقسام الأساسية' },
+      { key: 'view:homework', label: 'الفروض والواجبات', group: 'الأقسام الأساسية' },
+      { key: 'view:middle', label: 'التعليم المتوسط', group: 'الأطوار التعليمية' },
+      { key: 'view:secondary', label: 'التعليم الثانوي', group: 'الأطوار التعليمية' },
+      { key: 'view:1as', label: 'أولى ثانوي (1AS)', group: 'الأطوار التعليمية' },
+      { key: 'view:2as', label: 'ثانية ثانوي (2AS)', group: 'الأطوار التعليمية' },
+      { key: 'view:3as', label: 'ثالثة ثانوي (3AS - بكالوريا)', group: 'الأطوار التعليمية' },
+      { key: 'view:app-topics', label: 'مواضيع وأسئلة التطبيق', group: 'الأقسام الأساسية' },
+      { key: 'view:chat', label: 'دردشة الطلاب', group: 'الأقسام الأساسية' },
+      { key: 'view:centers', label: 'المراكز الجهوية', group: 'الأقسام الأساسية' },
+      { key: 'view:students', label: 'دليل المتعلمين', group: 'الأقسام الأساسية' },
+    ];
+    const customSecs: InternalSectionOption[] = sections
+      .filter((s) => s.targetType !== 'url')
+      .map((s) => ({
+        key: `section:${s.id}`,
+        label: s.label,
+        group: 'أقسام التطبيق المخصصة',
+      }));
+    const seen = new Set<string>();
+    return [...builtIn, ...customSecs].filter((item) => {
+      if (seen.has(item.key)) return false;
+      seen.add(item.key);
+      return true;
+    });
+  }, [sections]);
+
   const getSectionCustomization = (sectionKey: SectionKey): SectionCustomizationContext => ({
     isAdmin: effectiveIsAdmin,
     showInlineTools: showInlineAdminTools,
@@ -1363,6 +1439,8 @@ export default function App() {
     buttonOrder: buttonOrders[sectionKey] || [],
     customEntries: sectionEntries[sectionKey] || [],
     sectionHeader: sectionHeaders[sectionKey],
+    onNavigateToSection: handleNavigateToAnnouncementSection,
+    availableSections: availableInternalSections,
     onSaveButtonOverride: (buttonId: string, next: ButtonOverride) => {
       if (!effectiveIsAdmin) return;
       setButtonOverrides((prev) => {
@@ -1807,6 +1885,10 @@ export default function App() {
   }
 
   return (
+    <SectionNavProvider
+      onNavigateToSection={handleNavigateToAnnouncementSection}
+      availableSections={availableInternalSections}
+    >
     <div className={`min-h-screen ${activeBgClass} transition-colors duration-300 pb-10`}>
       {/* App Settings Modal (Appearance, Language, App Colors) */}
       <ThemeSelectorModal
@@ -1954,6 +2036,21 @@ export default function App() {
                   )}
                 </button>
               )}
+
+              {/* Quick Student Chat Trigger */}
+              <button
+                type="button"
+                onClick={() => setCurrentView('chat')}
+                className={`flex items-center justify-center w-11 h-11 rounded-2xl border transition-colors cursor-pointer shrink-0 ${
+                  currentView === 'chat'
+                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                    : 'bg-slate-100 dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 border-slate-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-slate-700'
+                }`}
+                title="دردشة الطلاب"
+                aria-label="دردشة الطلاب"
+              >
+                <MessageCircle className="w-4 h-4 shrink-0" />
+              </button>
 
               {/* Registered Students Trigger (Moved in place of Settings) */}
               <button
@@ -2405,9 +2502,17 @@ export default function App() {
             />
           )}
 
+          {currentView === 'centers' && (
+            <RegionalCentersPage
+              onBack={() => setCurrentView('home')}
+              onOpenSite={handleOpenExternalSite}
+              onShowInfo={(title, content) => setInfoModal({ title, content })}
+              customization={getSectionCustomization('centers')}
+            />
+          )}
+
           {currentView === 'app-topics' && (
             <AppTopicsPage
-              language={currentLanguage}
               onBack={() => setCurrentView('home')}
               onOpenSite={handleOpenExternalSite}
               onShowInfo={(title, content) => setInfoModal({ title, content })}
@@ -2415,12 +2520,33 @@ export default function App() {
             />
           )}
 
-          {currentView === 'centers' && (
-            <RegionalCentersPage
+          {currentView === 'chat' && (
+            <StudentChatPage
+              myStudentKey={myStudentKey}
+              mySavedName={
+                (myStudentKey &&
+                  registeredStudents.find((s) => s.studentKey === myStudentKey)?.displayName) ||
+                mySavedName
+              }
+              mySavedLevel={
+                (myStudentKey &&
+                  registeredStudents.find((s) => s.studentKey === myStudentKey)?.levelBadge) ||
+                mySavedLevel
+              }
+              mySavedAvatar={
+                mySavedAvatar ||
+                (myStudentKey &&
+                  registeredStudents.find((s) => s.studentKey === myStudentKey)?.avatarData) ||
+                undefined
+              }
+              currentUserUid={currentUser?.uid || null}
+              isAdmin={effectiveIsAdmin}
               onBack={() => setCurrentView('home')}
+              onOpenStudents={() => setCurrentView('students')}
+              onSaveMyStudentProfile={handleSaveMyStudentProfile}
               onOpenSite={handleOpenExternalSite}
               onShowInfo={(title, content) => setInfoModal({ title, content })}
-              customization={getSectionCustomization('centers')}
+              customization={getSectionCustomization('chat')}
             />
           )}
 
@@ -2438,10 +2564,17 @@ export default function App() {
                   registeredStudents.find((s) => s.studentKey === myStudentKey)?.levelBadge) ||
                 mySavedLevel
               }
+              mySavedAvatar={
+                mySavedAvatar ||
+                (myStudentKey &&
+                  registeredStudents.find((s) => s.studentKey === myStudentKey)?.avatarData) ||
+                undefined
+              }
               hasRegisteredMyStudent={hasRegisteredMyStudent}
               isAdmin={effectiveIsAdmin}
               language={currentLanguage}
               onBack={() => setCurrentView('home')}
+              onOpenChat={() => setCurrentView('chat')}
               onSaveMyStudentProfile={handleSaveMyStudentProfile}
               onDeleteStudent={handleDeleteStudent}
               onOpenSite={handleOpenExternalSite}
@@ -2904,5 +3037,6 @@ export default function App() {
         </div>
       )}
     </div>
+    </SectionNavProvider>
   );
 }

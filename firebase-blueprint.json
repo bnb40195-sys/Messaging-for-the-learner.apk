@@ -175,6 +175,12 @@
           "minLength": 1,
           "maxLength": 40
         },
+        "avatarData": {
+          "type": "string",
+          "description": "Optional student avatar preset ID or compact compressed JPEG/WebP/PNG thumbnail data URL",
+          "maxLength": 16000,
+          "pattern": "^(preset:[a-z0-9\\-]+|data:image/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+)$"
+        },
         "isOnline": {
           "type": "boolean",
           "description": "Whether the student is currently active"
@@ -196,6 +202,252 @@
         }
       },
       "required": ["studentKey", "displayName", "isOnline", "lastActiveAt", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Real-time student chat message in a public educational discussion room (strictly non-PII).",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "pattern": "^(general|middle|secondary|bac|grp_[a-zA-Z0-9_\\-]{4,60})$",
+          "maxLength": 64,
+          "description": "Target chat room or custom group identifier"
+        },
+        "senderKey": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 4,
+          "maxLength": 128,
+          "description": "Opaque non-PII sender student identifier"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Sender display name"
+        },
+        "senderLevel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Sender study level badge"
+        },
+        "senderAvatar": {
+          "type": "string",
+          "maxLength": 16000,
+          "pattern": "^(preset:[a-z0-9\\-]+|data:image/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+)$",
+          "description": "Optional sender avatar preset ID or compact compressed thumbnail"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Chat message text content"
+        },
+        "authorUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128,
+          "description": "Optional Firebase Auth UID for owner-verified deletion"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when message was sent"
+        }
+      },
+      "required": ["roomId", "senderKey", "senderName", "senderLevel", "text", "createdAt"]
+    },
+    "ChatGroup": {
+      "title": "ChatGroup",
+      "description": "Student-created or admin-created study chat group scoped to a specific year, cycle, or combined for all students.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60,
+          "description": "Study group display name"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Optional short group description"
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["all", "middle", "secondary", "1am", "2am", "3am", "4am", "1as", "2as", "3as"],
+          "maxLength": 20,
+          "description": "Target study year or combined scope"
+        },
+        "accent": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Tailwind gradient color key"
+        },
+        "creatorKey": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 4,
+          "maxLength": 128
+        },
+        "creatorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "authorUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["name", "scope", "accent", "creatorKey", "creatorName", "createdAt"]
+    },
+    "CustomTopic": {
+      "title": "CustomTopic",
+      "description": "Admin-managed study topic appended to a specific level/specialty subject.",
+      "type": "object",
+      "properties": {
+        "profileId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "subjectId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 400
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 500
+        },
+        "solution": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 800
+        },
+        "difficulty": {
+          "type": "string",
+          "enum": ["أساسي", "متوسط", "تطبيقي"],
+          "maxLength": 20
+        },
+        "examYear": {
+          "type": "string",
+          "enum": ["2021", "2022", "2023", "2024", "2025", "2026"],
+          "maxLength": 10
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 80000,
+          "pattern": "^(https?://[^\\s]+|data:image/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+)$",
+          "description": "Optional external image URL or compressed base64 thumbnail"
+        },
+        "buttonLabel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "buttonUrl": {
+          "type": "string",
+          "maxLength": 300,
+          "pattern": "^https?://[^\\s]+$"
+        },
+        "authorId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["profileId", "subjectId", "title", "summary", "prompt", "solution", "difficulty", "authorId", "createdAt"]
+    },
+    "CustomQuestion": {
+      "title": "CustomQuestion",
+      "description": "Admin-managed multiple-choice quiz question appended to a specific level/specialty subject.",
+      "type": "object",
+      "properties": {
+        "profileId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "subjectId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 400
+        },
+        "options": {
+          "type": "array",
+          "description": "Exactly 4 answer choices"
+        },
+        "correctIndex": {
+          "type": "integer",
+          "description": "Zero-based index of correct option (0..3)"
+        },
+        "explanation": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 500
+        },
+        "examYear": {
+          "type": "string",
+          "enum": ["2021", "2022", "2023", "2024", "2025", "2026"],
+          "maxLength": 10
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 80000,
+          "pattern": "^(https?://[^\\s]+|data:image/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+)$",
+          "description": "Optional external image URL or compressed base64 thumbnail"
+        },
+        "authorId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["profileId", "subjectId", "prompt", "options", "correctIndex", "explanation", "authorId", "createdAt"]
     }
   },
   "firestore": {
@@ -228,6 +480,30 @@
         "$ref": "#/entities/AdminEmailRecord"
       },
       "description": "Delegated administrator emails configurable only by admins."
+    },
+    "/chat_messages/{messageId}": {
+      "schema": {
+        "$ref": "#/entities/ChatMessage"
+      },
+      "description": "Real-time educational student chat messages organized by room or custom group."
+    },
+    "/chat_groups/{groupId}": {
+      "schema": {
+        "$ref": "#/entities/ChatGroup"
+      },
+      "description": "Real-time study chat groups for specific years or combined across years."
+    },
+    "/custom_topics/{topicId}": {
+      "schema": {
+        "$ref": "#/entities/CustomTopic"
+      },
+      "description": "Admin-managed study topics added to specific level and specialty subjects."
+    },
+    "/custom_questions/{questionId}": {
+      "schema": {
+        "$ref": "#/entities/CustomQuestion"
+      },
+      "description": "Admin-managed quiz questions added to specific level and specialty subjects."
     }
   }
 }

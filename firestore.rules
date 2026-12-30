@@ -111,16 +111,144 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidAvatar(val) {
+      return val is string
+        && val.size() >= 1
+        && val.size() <= 16000
+        && val.matches('^(preset:[a-z0-9\\-]+|data:image/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+)$');
+    }
+
     function isValidRegisteredStudent(data) {
       return data.keys().hasAll(['studentKey', 'displayName', 'isOnline', 'lastActiveAt', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['studentKey', 'displayName', 'levelBadge', 'isOnline', 'lastActiveAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['studentKey', 'displayName', 'levelBadge', 'avatarData', 'isOnline', 'lastActiveAt', 'createdAt', 'updatedAt'])
         && data.studentKey is string && data.studentKey.size() >= 4 && isValidId(data.studentKey)
         && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 80
         && (!('levelBadge' in data) || (data.levelBadge is string && data.levelBadge.size() >= 1 && data.levelBadge.size() <= 40))
+        && (!('avatarData' in data) || isValidAvatar(data.avatarData))
         && data.isOnline is bool
         && data.lastActiveAt is timestamp
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidChatRoomId(roomId) {
+      return roomId is string
+        && roomId.size() >= 1
+        && roomId.size() <= 64
+        && roomId.matches('^(general|middle|secondary|bac|grp_[a-zA-Z0-9_\\-]{4,60})$');
+    }
+
+    function isValidChatMessage(data) {
+      return data.keys().hasAll(['roomId', 'senderKey', 'senderName', 'senderLevel', 'text', 'createdAt'])
+        && data.keys().hasOnly(['roomId', 'senderKey', 'senderName', 'senderLevel', 'senderAvatar', 'text', 'authorUid', 'createdAt'])
+        && isValidChatRoomId(data.roomId)
+        && data.senderKey is string && data.senderKey.size() >= 4 && isValidId(data.senderKey)
+        && data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 80
+        && data.senderLevel is string && data.senderLevel.size() >= 1 && data.senderLevel.size() <= 40
+        && (!('senderAvatar' in data) || isValidAvatar(data.senderAvatar))
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 500
+        && (!('authorUid' in data) || (data.authorUid is string && isValidId(data.authorUid)))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidChatGroup(data) {
+      return data.keys().hasAll(['name', 'scope', 'accent', 'creatorKey', 'creatorName', 'createdAt'])
+        && data.keys().hasOnly(['name', 'description', 'scope', 'accent', 'creatorKey', 'creatorName', 'authorUid', 'createdAt'])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 60
+        && (!('description' in data) || (data.description is string && data.description.size() <= 160))
+        && data.scope is string && data.scope.size() <= 20
+        && data.scope in ['all', 'middle', 'secondary', '1am', '2am', '3am', '4am', '1as', '2as', '3as']
+        && data.accent is string && data.accent.size() >= 1 && data.accent.size() <= 60
+        && data.creatorKey is string && data.creatorKey.size() >= 4 && isValidId(data.creatorKey)
+        && data.creatorName is string && data.creatorName.size() >= 2 && data.creatorName.size() <= 80
+        && (!('authorUid' in data) || (data.authorUid is string && isValidId(data.authorUid)))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTopicImage(val) {
+      return val is string
+        && val.size() >= 1
+        && val.size() <= 80000
+        && val.matches('^(https?://[^\\s]+|data:image/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+)$');
+    }
+
+    function isValidSafeHttpUrl(val) {
+      return val is string
+        && val.size() >= 8
+        && val.size() <= 300
+        && val.matches('^https?://[^\\s]+$');
+    }
+
+    function isValidExamYear(val) {
+      return val is string
+        && val.size() == 4
+        && val in ['2021', '2022', '2023', '2024', '2025', '2026'];
+    }
+
+    function isValidCustomTopic(data) {
+      return data.keys().hasAll(['profileId', 'subjectId', 'title', 'summary', 'prompt', 'solution', 'difficulty', 'authorId', 'createdAt'])
+        && data.keys().hasOnly([
+          'profileId',
+          'subjectId',
+          'title',
+          'summary',
+          'prompt',
+          'solution',
+          'difficulty',
+          'examYear',
+          'imageUrl',
+          'buttonLabel',
+          'buttonUrl',
+          'authorId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.profileId is string && data.profileId.size() >= 2 && data.profileId.size() <= 40 && isValidId(data.profileId)
+        && data.subjectId is string && data.subjectId.size() >= 2 && data.subjectId.size() <= 64 && isValidId(data.subjectId)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 140
+        && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 400
+        && data.prompt is string && data.prompt.size() >= 2 && data.prompt.size() <= 500
+        && data.solution is string && data.solution.size() >= 2 && data.solution.size() <= 800
+        && data.difficulty is string && data.difficulty.size() <= 20 && data.difficulty in ['أساسي', 'متوسط', 'تطبيقي']
+        && (!('examYear' in data) || isValidExamYear(data.examYear))
+        && (!('imageUrl' in data) || isValidTopicImage(data.imageUrl))
+        && (!('buttonLabel' in data) || (data.buttonLabel is string && data.buttonLabel.size() <= 80))
+        && (!('buttonUrl' in data) || isValidSafeHttpUrl(data.buttonUrl))
+        && data.authorId is string && isValidId(data.authorId)
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidCustomQuestion(data) {
+      return data.keys().hasAll(['profileId', 'subjectId', 'prompt', 'options', 'correctIndex', 'explanation', 'authorId', 'createdAt'])
+        && data.keys().hasOnly([
+          'profileId',
+          'subjectId',
+          'prompt',
+          'options',
+          'correctIndex',
+          'explanation',
+          'examYear',
+          'imageUrl',
+          'authorId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.profileId is string && data.profileId.size() >= 2 && data.profileId.size() <= 40 && isValidId(data.profileId)
+        && data.subjectId is string && data.subjectId.size() >= 2 && data.subjectId.size() <= 64 && isValidId(data.subjectId)
+        && data.prompt is string && data.prompt.size() >= 2 && data.prompt.size() <= 400
+        && data.options is list && data.options.size() == 4
+        && data.options[0] is string && data.options[0].size() >= 1 && data.options[0].size() <= 200
+        && data.options[1] is string && data.options[1].size() >= 1 && data.options[1].size() <= 200
+        && data.options[2] is string && data.options[2].size() >= 1 && data.options[2].size() <= 200
+        && data.options[3] is string && data.options[3].size() >= 1 && data.options[3].size() <= 200
+        && data.correctIndex is int && data.correctIndex >= 0 && data.correctIndex <= 3
+        && data.explanation is string && data.explanation.size() >= 2 && data.explanation.size() <= 500
+        && (!('examYear' in data) || isValidExamYear(data.examYear))
+        && (!('imageUrl' in data) || isValidTopicImage(data.imageUrl))
+        && data.authorId is string && isValidId(data.authorId)
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
     // Public educational announcements (strictly non-PII)
@@ -175,10 +303,104 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(
           ('createdAt' in existing() && 'studentKey' in existing())
-            ? ['displayName', 'levelBadge', 'isOnline', 'lastActiveAt', 'updatedAt']
-            : ['studentKey', 'displayName', 'levelBadge', 'isOnline', 'lastActiveAt', 'updatedAt', 'createdAt']
+            ? ['displayName', 'levelBadge', 'avatarData', 'isOnline', 'lastActiveAt', 'updatedAt']
+            : ['studentKey', 'displayName', 'levelBadge', 'avatarData', 'isOnline', 'lastActiveAt', 'updatedAt', 'createdAt']
         );
       allow delete: if isAdmin() && isValidId(studentId);
+    }
+
+    // Real-time educational student chat messages (strictly non-PII)
+    match /chat_messages/{messageId} {
+      allow get: if isValidId(messageId);
+      allow list: if true;
+      allow create: if isValidId(messageId)
+        && isValidChatMessage(incoming())
+        && incoming().createdAt == request.time
+        && (!('authorUid' in incoming()) || (isSignedIn() && incoming().authorUid == request.auth.uid));
+      allow update: if false;
+      allow delete: if isValidId(messageId) && (
+        isAdmin()
+        || (isSignedIn() && 'authorUid' in existing() && existing().authorUid == request.auth.uid)
+      );
+    }
+
+    // Study chat groups created by students or admins (strictly non-PII)
+    match /chat_groups/{groupId} {
+      allow get: if isValidId(groupId);
+      allow list: if true;
+      allow create: if isValidId(groupId)
+        && groupId.matches('^grp_[a-zA-Z0-9_\\-]{4,60}$')
+        && isValidChatGroup(incoming())
+        && incoming().createdAt == request.time
+        && (!('authorUid' in incoming()) || (isSignedIn() && incoming().authorUid == request.auth.uid));
+      allow update: if false;
+      allow delete: if isValidId(groupId) && (
+        isAdmin()
+        || (isSignedIn() && 'authorUid' in existing() && existing().authorUid == request.auth.uid)
+      );
+    }
+
+    // Admin-managed custom study topics (readable by all students, writable by verified admins)
+    match /custom_topics/{topicId} {
+      allow get: if isValidId(topicId);
+      allow list: if true;
+      allow create: if isAdmin()
+        && isValidId(topicId)
+        && isValidCustomTopic(incoming())
+        && incoming().authorId == request.auth.uid
+        && incoming().createdAt == request.time
+        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
+      allow update: if isAdmin()
+        && isValidId(topicId)
+        && isValidCustomTopic(incoming())
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'profileId',
+          'subjectId',
+          'title',
+          'summary',
+          'prompt',
+          'solution',
+          'difficulty',
+          'examYear',
+          'imageUrl',
+          'buttonLabel',
+          'buttonUrl',
+          'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(topicId);
+    }
+
+    // Admin-managed custom quiz questions (readable by all students, writable by verified admins)
+    match /custom_questions/{questionId} {
+      allow get: if isValidId(questionId);
+      allow list: if true;
+      allow create: if isAdmin()
+        && isValidId(questionId)
+        && isValidCustomQuestion(incoming())
+        && incoming().authorId == request.auth.uid
+        && incoming().createdAt == request.time
+        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
+      allow update: if isAdmin()
+        && isValidId(questionId)
+        && isValidCustomQuestion(incoming())
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'profileId',
+          'subjectId',
+          'prompt',
+          'options',
+          'correctIndex',
+          'explanation',
+          'examYear',
+          'imageUrl',
+          'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(questionId);
     }
 
     // User push notification subscriptions (owner-isolated & admin accessible)

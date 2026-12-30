@@ -16,7 +16,8 @@ export interface AppSectionItem {
     | 'globe'
     | 'star'
     | 'award'
-    | 'map-pin';
+    | 'map-pin'
+    | 'message-circle';
   color: string;
 }
 
@@ -39,15 +40,6 @@ export const DEFAULT_SECTIONS: AppSectionItem[] = [
     targetValue: 'home',
     iconName: 'home',
     color: 'from-blue-600 to-sky-600',
-  },
-  {
-    id: 'app-topics',
-    label: 'مواضيع وأسئلة التطبيق',
-    desc: 'بنك المواضيع والأسئلة التفاعلية الحقيقية لجميع المستويات والشعب',
-    targetType: 'view',
-    targetValue: 'app-topics',
-    iconName: 'star',
-    color: 'from-sky-600 to-cyan-600',
   },
   {
     id: 'platforms',
@@ -75,6 +67,24 @@ export const DEFAULT_SECTIONS: AppSectionItem[] = [
     targetValue: 'homework',
     iconName: 'laptop',
     color: 'from-slate-700 to-slate-900',
+  },
+  {
+    id: 'app-topics',
+    label: 'مواضيع وأسئلة التطبيق',
+    desc: 'مواضيع وأسئلة مفصولة 100% حسب كل سنة وشعبة وتخصص',
+    targetType: 'view',
+    targetValue: 'app-topics',
+    iconName: 'award',
+    color: 'from-blue-600 to-cyan-600',
+  },
+  {
+    id: 'chat',
+    label: 'دردشة الطلاب',
+    desc: 'تواصل مباشر بين الطلاب حسب المستوى مع صور مخصصة',
+    targetType: 'view',
+    targetValue: 'chat',
+    iconName: 'message-circle',
+    color: 'from-emerald-600 to-teal-600',
   },
   {
     id: 'centers',

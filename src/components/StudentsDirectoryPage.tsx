@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   Clock,
   Edit3,
+  MessageCircle,
   Plus,
   Save,
   Search,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import { RegisteredStudentItem } from '../lib/firebase';
 import { AppLanguage, TRANSLATIONS } from '../lib/i18n';
+import { AvatarPicker, StudentAvatar } from './StudentAvatar';
 import {
   SectionAdminToolbar,
   SectionCustomEntriesList,
@@ -27,11 +29,13 @@ interface StudentsDirectoryPageProps {
   myStudentKey: string | null;
   mySavedName: string;
   mySavedLevel: string;
+  mySavedAvatar?: string;
   hasRegisteredMyStudent: boolean;
   isAdmin: boolean;
   language?: AppLanguage;
   onBack: () => void;
-  onSaveMyStudentProfile: (name: string, levelBadge: string) => Promise<void>;
+  onOpenChat?: () => void;
+  onSaveMyStudentProfile: (name: string, levelBadge: string, avatarData?: string) => Promise<void>;
   onDeleteStudent: (studentKey: string) => Promise<void>;
   onOpenSite?: (url: string) => void;
   onShowInfo?: (title: string, body: string) => void;
@@ -66,10 +70,12 @@ export const StudentsDirectoryPage: React.FC<StudentsDirectoryPageProps> = ({
   myStudentKey,
   mySavedName,
   mySavedLevel,
+  mySavedAvatar,
   hasRegisteredMyStudent,
   isAdmin,
   language = 'ar',
   onBack,
+  onOpenChat,
   onSaveMyStudentProfile,
   onDeleteStudent,
   onOpenSite,
@@ -86,6 +92,7 @@ export const StudentsDirectoryPage: React.FC<StudentsDirectoryPageProps> = ({
     hasRegisteredMyStudent ? mySavedName : ''
   );
   const [levelInput, setLevelInput] = useState(mySavedLevel || '3 ثانوي (BAC)');
+  const [avatarInput, setAvatarInput] = useState<string | undefined>(mySavedAvatar);
   const [isSaving, setIsSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
@@ -98,7 +105,10 @@ export const StudentsDirectoryPage: React.FC<StudentsDirectoryPageProps> = ({
     if (mySavedLevel) {
       setLevelInput(mySavedLevel);
     }
-  }, [hasRegisteredMyStudent, mySavedName, mySavedLevel]);
+    if (mySavedAvatar !== undefined) {
+      setAvatarInput(mySavedAvatar);
+    }
+  }, [hasRegisteredMyStudent, mySavedName, mySavedLevel, mySavedAvatar]);
 
   const nowMs = Date.now();
 
@@ -133,7 +143,7 @@ export const StudentsDirectoryPage: React.FC<StudentsDirectoryPageProps> = ({
     setIsSaving(true);
     try {
       const wasAlreadyRegistered = hasRegisteredMyStudent;
-      await onSaveMyStudentProfile(rawName, levelInput);
+      await onSaveMyStudentProfile(rawName, levelInput, avatarInput);
       setStatusMessage({
         type: 'ok',
         text: wasAlreadyRegistered
@@ -214,13 +224,25 @@ export const StudentsDirectoryPage: React.FC<StudentsDirectoryPageProps> = ({
           </div>
         </div>
 
-        <div className="px-4 py-2 rounded-2xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800/60 text-center shrink-0">
-          <span className="text-2xl font-black text-blue-700 dark:text-sky-300 font-mono block leading-none tabular-nums">
-            {activeStudents.length}
-          </span>
-          <span className="text-[10px] font-extrabold text-blue-700 dark:text-sky-200 mt-1 block">
-            {t.activeNowLabel}
-          </span>
+        <div className="flex items-center gap-2 shrink-0">
+          {onOpenChat && (
+            <button
+              type="button"
+              onClick={onOpenChat}
+              className="min-h-[44px] px-3.5 py-2 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5 shadow-sm cursor-pointer transition-colors"
+            >
+              <MessageCircle className="w-4 h-4" />
+              <span className="hidden sm:inline">دردشة الطلاب</span>
+            </button>
+          )}
+          <div className="px-4 py-2 rounded-2xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800/60 text-center shrink-0">
+            <span className="text-2xl font-black text-blue-700 dark:text-sky-300 font-mono block leading-none tabular-nums">
+              {activeStudents.length}
+            </span>
+            <span className="text-[10px] font-extrabold text-blue-700 dark:text-sky-200 mt-1 block">
+              {t.activeNowLabel}
+            </span>
+          </div>
         </div>
       </div>
 
@@ -326,6 +348,12 @@ export const StudentsDirectoryPage: React.FC<StudentsDirectoryPageProps> = ({
               </div>
             </div>
 
+            <AvatarPicker
+              value={avatarInput}
+              name={studentNameInput || mySavedName || 'طالب'}
+              onChange={setAvatarInput}
+            />
+
             <div className="flex justify-end pt-1">
               <button
                 type="submit"
@@ -388,7 +416,6 @@ export const StudentsDirectoryPage: React.FC<StudentsDirectoryPageProps> = ({
         ) : (
           filteredStudents.map((student) => {
             const isMe = myStudentKey === student.studentKey;
-            const initial = student.displayName.trim().charAt(0).toUpperCase() || 'ط';
 
             return (
               <div
@@ -401,9 +428,11 @@ export const StudentsDirectoryPage: React.FC<StudentsDirectoryPageProps> = ({
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="relative shrink-0">
-                    <div className="w-11 h-11 rounded-2xl font-black text-base flex items-center justify-center text-white shadow-xs bg-gradient-to-br from-emerald-500 to-teal-600">
-                      {initial}
-                    </div>
+                    <StudentAvatar
+                      avatarData={student.avatarData || (isMe ? mySavedAvatar : undefined)}
+                      name={student.displayName}
+                      size="md"
+                    />
                     <span className="absolute -bottom-0.5 -left-0.5 w-3.5 h-3.5 rounded-full border-2 border-white dark:border-slate-900 bg-emerald-500" />
                   </div>
 

@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpRight,
+  BookOpen,
   Calendar,
   Check,
   ChevronLeft,
@@ -12,8 +13,10 @@ import {
   Globe,
   ImagePlus,
   LayoutGrid,
+  FileDown,
   Layers,
   Pencil,
+  Phone,
   Plus,
   RotateCcw,
   SlidersHorizontal,
@@ -28,12 +31,8 @@ import {
   SECONDARY_LEVELS,
 } from '../data/dirasaData';
 import {
-  getTopicsForSelection,
-  TOPIC_LEVEL_DEFINITIONS,
-  TopicLevelId,
-} from '../data/appTopicsBank';
-import {
   compressImageToDataUrl,
+  CustomSectionEntryType,
   HeroOverride,
   HomeCustomWidget,
   normalizeExternalUrl,
@@ -49,6 +48,7 @@ import {
   SectionEntryModal,
   SectionHeaderEditModal,
 } from './SectionCustomEditor';
+import { AdminTopicsManager } from './AdminTopicsManager';
 
 interface SectionButtonCatalogItem {
   id: string;
@@ -130,7 +130,7 @@ export const AdminEditorPage: React.FC<AdminEditorPageProps> = ({
   onOpenSite,
   onShowInfo,
 }) => {
-  const [activeTab, setActiveTab] = useState<'buttons' | 'sections' | 'home'>('buttons');
+  const [activeTab, setActiveTab] = useState<'buttons' | 'sections' | 'home' | 'topics'>('buttons');
 
   // Official Site URL form
   const [siteUrlDraft, setSiteUrlDraft] = useState(officialSiteUrl);
@@ -140,48 +140,11 @@ export const AdminEditorPage: React.FC<AdminEditorPageProps> = ({
     setSiteUrlDraft(officialSiteUrl);
   }, [officialSiteUrl]);
 
-  // App Topics level/stream picker for editing topic buttons
-  const topicCombos = useMemo(() => {
-    const list: { key: string; levelId: TopicLevelId; streamId: string; label: string }[] = [];
-    for (const lvl of TOPIC_LEVEL_DEFINITIONS) {
-      if (lvl.stage === 'middle') {
-        list.push({
-          key: `${lvl.id}::general`,
-          levelId: lvl.id,
-          streamId: 'general',
-          label: lvl.cardLabel,
-        });
-      } else {
-        for (const st of lvl.streams) {
-          list.push({
-            key: `${lvl.id}::${st.id}`,
-            levelId: lvl.id,
-            streamId: st.id,
-            label: `${lvl.cardLabel} · ${st.label}`,
-          });
-        }
-      }
-    }
-    return list;
-  }, []);
-  const [selectedTopicComboKey, setSelectedTopicComboKey] = useState<string>('3as::sci');
-
   // Homework tab filter inside the editor so Secondary & Middle button positions are super clear
   const [homeworkGroupTab, setHomeworkGroupTab] = useState<'secondary' | 'middle'>('secondary');
 
   // Catalog of all editable sections
   const sectionOptions: EditableSectionOption[] = useMemo(() => {
-    const activeTopicCombo =
-      topicCombos.find((c) => c.key === selectedTopicComboKey) || topicCombos[0];
-    const topicButtons: SectionButtonCatalogItem[] = activeTopicCombo
-      ? getTopicsForSelection(activeTopicCombo.levelId, activeTopicCombo.streamId).map((tp) => ({
-          id: tp.id,
-          defaultLabel: tp.buttonLabel,
-          defaultSubtitle: `${tp.quizQuestions.length} سؤال`,
-          defaultUrl: '',
-        }))
-      : [];
-
     const mainOptions: EditableSectionOption[] = [
       {
         key: 'platforms',
@@ -301,19 +264,27 @@ export const AdminEditorPage: React.FC<AdminEditorPageProps> = ({
         })),
       },
       {
-        key: 'app-topics',
-        label: 'مواضيع وأسئلة التطبيق',
-        category: 'main',
-        defaultTitle: 'مواضيع وأسئلة التطبيق',
-        defaultSubtitle: '',
-        buttons: topicButtons,
-      },
-      {
         key: 'centers',
         label: 'المراكز الولائية',
         category: 'main',
         defaultTitle: 'عناوين وأرقام هواتف المراكز الولائية',
         defaultSubtitle: '',
+        buttons: [],
+      },
+      {
+        key: 'app-topics',
+        label: 'مواضيع وأسئلة التطبيق',
+        category: 'main',
+        defaultTitle: 'مواضيع وأسئلة التطبيق',
+        defaultSubtitle: 'مصنّفة بدقة حسب كل سنة وشعبة وتخصص منفرد',
+        buttons: [],
+      },
+      {
+        key: 'chat',
+        label: 'دردشة الطلاب',
+        category: 'main',
+        defaultTitle: 'دردشة الطلاب',
+        defaultSubtitle: 'تواصل مباشر بين المتعلمين حسب المستوى',
         buttons: [],
       },
       {
@@ -365,7 +336,7 @@ export const AdminEditorPage: React.FC<AdminEditorPageProps> = ({
       }));
 
     return [...mainOptions, ...levelOptions, ...customTextOptions];
-  }, [sections, topicCombos, selectedTopicComboKey]);
+  }, [sections]);
 
   const [selectedSectionKey, setSelectedSectionKey] = useState<SectionKey>('platforms');
   const activeSectionOption =
@@ -377,7 +348,7 @@ export const AdminEditorPage: React.FC<AdminEditorPageProps> = ({
   const [isHeaderModalOpen, setIsHeaderModalOpen] = useState(false);
   const [entryModal, setEntryModal] = useState<{
     isOpen: boolean;
-    initialType: 'url' | 'text' | 'image';
+    initialType: CustomSectionEntryType;
     editingEntry: ReturnType<typeof getSectionCustomization>['customEntries'][number] | null;
   }>({ isOpen: false, initialType: 'url', editingEntry: null });
 
@@ -567,8 +538,8 @@ export const AdminEditorPage: React.FC<AdminEditorPageProps> = ({
         </button>
       </div>
 
-      {/* 3 Primary Navigation Tabs */}
-      <div className="grid grid-cols-3 gap-1.5 p-1.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
+      {/* 4 Primary Navigation Tabs */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
         <button
           type="button"
           onClick={() => setActiveTab('buttons')}
@@ -580,6 +551,19 @@ export const AdminEditorPage: React.FC<AdminEditorPageProps> = ({
         >
           <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
           <span className="truncate">الأزرار والأقسام</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('topics')}
+          className={`min-h-[44px] py-2 px-2 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+            activeTab === 'topics'
+              ? 'bg-emerald-600 text-white shadow-sm'
+              : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+          }`}
+        >
+          <BookOpen className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">المواضيع والأسئلة</span>
         </button>
 
         <button
@@ -608,6 +592,9 @@ export const AdminEditorPage: React.FC<AdminEditorPageProps> = ({
           <span className="truncate">الواجهة الرئيسية</span>
         </button>
       </div>
+
+      {/* TAB: TOPICS & QUESTIONS MANAGER */}
+      {activeTab === 'topics' && <AdminTopicsManager />}
 
       {/* TAB 1: SECTION HEADERS, BUTTON ORDERING, RENAMING, URLS & CUSTOM ENTRIES */}
       {activeTab === 'buttons' && (
@@ -848,25 +835,6 @@ export const AdminEditorPage: React.FC<AdminEditorPageProps> = ({
                 </div>
               )}
 
-              {activeSectionOption.key === 'app-topics' && (
-                <div className="space-y-1">
-                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                    اختر المستوى والشعبة لعرض أزرار المواد:
-                  </label>
-                  <select
-                    value={selectedTopicComboKey}
-                    onChange={(e) => setSelectedTopicComboKey(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white"
-                  >
-                    {topicCombos.map((c) => (
-                      <option key={c.key} value={c.key}>
-                        {c.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
               <div className="space-y-2">
                 {displayedSectionButtons.map((btn, idx) => {
                   const ov = activeCustomization.buttonOverrides[btn.id];
@@ -979,7 +947,7 @@ export const AdminEditorPage: React.FC<AdminEditorPageProps> = ({
               أزرار ومواقع ونصوص وصور إضافية في هذا القسم ({activeCustomization.customEntries.length})
             </h3>
 
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               <button
                 type="button"
                 onClick={() =>
@@ -988,7 +956,7 @@ export const AdminEditorPage: React.FC<AdminEditorPageProps> = ({
                 className="py-2.5 px-2 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold flex items-center justify-center gap-1 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5 shrink-0" />
-                <span>إضافة زر / موقع</span>
+                <span>زر / موقع</span>
               </button>
 
               <button
@@ -1011,6 +979,39 @@ export const AdminEditorPage: React.FC<AdminEditorPageProps> = ({
               >
                 <ImagePlus className="w-3.5 h-3.5 shrink-0" />
                 <span>إضافة صورة</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setEntryModal({ isOpen: true, initialType: 'section', editingEntry: null })
+                }
+                className="py-2.5 px-2 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-extrabold flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                <span>قسم داخلي</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setEntryModal({ isOpen: true, initialType: 'file', editingEntry: null })
+                }
+                className="py-2.5 px-2 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <FileDown className="w-3.5 h-3.5 shrink-0" />
+                <span>ملف / PDF</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setEntryModal({ isOpen: true, initialType: 'phone', editingEntry: null })
+                }
+                className="py-2.5 px-2 rounded-2xl bg-slate-800 hover:bg-slate-900 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-[11px] font-extrabold flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <Phone className="w-3.5 h-3.5 shrink-0" />
+                <span>اتصال هاتفي</span>
               </button>
             </div>
 
@@ -1282,10 +1283,11 @@ export const AdminEditorPage: React.FC<AdminEditorPageProps> = ({
                         className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
                       >
                         <option value="home">الواجهة الرئيسية</option>
-                        <option value="app-topics">مواضيع وأسئلة التطبيق</option>
                         <option value="platforms">الأرضيات التعليمية (المعلام)</option>
                         <option value="documents">سحب الوثائق</option>
                         <option value="homework">الفرض الإلكتروني الرسمي</option>
+                        <option value="app-topics">مواضيع وأسئلة التطبيق</option>
+                        <option value="chat">دردشة الطلاب</option>
                         <option value="centers">المراكز الولائية</option>
                         <option value="students">الطلاب المسجلون</option>
                       </select>
