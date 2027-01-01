@@ -490,7 +490,7 @@ export const AppTopicsPage: React.FC<AppTopicsPageProps> = ({
                           : 'bg-white/15 hover:bg-white/25 text-white'
                       }`}
                     >
-                      {bp.shortLabel.replace(/^BAC\s+/, '')}
+                      {bp.shortLabel.replace(/^(BAC|3AS)\s+/, '')}
                     </button>
                   );
                 })}
@@ -498,75 +498,63 @@ export const AppTopicsPage: React.FC<AppTopicsPageProps> = ({
             </div>
           )}
 
-          <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3.5">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <label
-                htmlFor="topics-profile-select"
-                className="text-xs sm:text-sm font-black text-slate-900 dark:text-white flex items-center gap-1.5"
-              >
-                <Sparkles className="w-4 h-4 text-blue-600 dark:text-sky-400" />
-                <span>
-                  {sectionMode === 'bem'
-                    ? 'قسم BEM — السنة الرابعة متوسط'
-                    : sectionMode === 'bac'
-                      ? 'اختر شعبة وتخصص البكالوريا (BAC)'
-                      : 'اختر المستوى والشعبة والتخصص'}
+          {sectionMode === 'all' && (
+            <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <label
+                  htmlFor="topics-profile-select"
+                  className="text-xs sm:text-sm font-black text-slate-900 dark:text-white flex items-center gap-1.5"
+                >
+                  <Sparkles className="w-4 h-4 text-blue-600 dark:text-sky-400" />
+                  <span>اختر المستوى والشعبة والتخصص</span>
+                </label>
+                <span
+                  className={`px-2.5 py-1 rounded-xl text-[10px] font-black text-white bg-gradient-to-l ${currentProfile.accent}`}
+                >
+                  {currentProfile.badgeText} • {subjects.length} مواد
                 </span>
-              </label>
-              <span
-                className={`px-2.5 py-1 rounded-xl text-[10px] font-black text-white bg-gradient-to-l ${currentProfile.accent}`}
-              >
-                {currentProfile.badgeText} • {subjects.length} مواد
-              </span>
-            </div>
+              </div>
 
-            {sectionMode !== 'bem' && (
               <select
                 id="topics-profile-select"
                 value={currentProfile.id}
                 onChange={(e) => handleSelectProfile(e.target.value)}
                 className="w-full px-3.5 py-3 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/40"
               >
-                {sectionMode === 'bac'
-                  ? bacProfiles.map((opt) => (
+                {groupedProfiles.map(([groupLabel, options]) => (
+                  <optgroup key={groupLabel} label={groupLabel}>
+                    {options.map((opt) => (
                       <option key={opt.id} value={opt.id}>
                         {opt.label}
                       </option>
-                    ))
-                  : groupedProfiles.map(([groupLabel, options]) => (
-                      <optgroup key={groupLabel} label={groupLabel}>
-                        {options.map((opt) => (
-                          <option key={opt.id} value={opt.id}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </optgroup>
                     ))}
+                  </optgroup>
+                ))}
               </select>
-            )}
 
-            <div className="flex items-center justify-between gap-3 pt-1 text-[11px] font-bold text-slate-600 dark:text-slate-400">
-              <span>
-                منهاج رسمي مفصول 100% لسنة: <strong className="text-slate-900 dark:text-white">{currentProfile.shortLabel}</strong>
-              </span>
-              <span className="text-emerald-700 dark:text-emerald-400 tabular-nums">
-                الإنجاز: {completedInProfile} / {totalTopicsInProfile}
-              </span>
-            </div>
+              <div className="flex items-center justify-between gap-3 pt-1 text-[11px] font-bold text-slate-600 dark:text-slate-400">
+                <span>
+                  منهاج رسمي مفصول 100% لسنة: <strong className="text-slate-900 dark:text-white">{currentProfile.shortLabel}</strong>
+                </span>
+                <span className="text-emerald-700 dark:text-emerald-400 tabular-nums">
+                  الإنجاز: {completedInProfile} / {totalTopicsInProfile}
+                </span>
+              </div>
 
-            <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-              <div
-                className="h-full bg-gradient-to-l from-emerald-500 to-teal-500 transition-all duration-300"
-                style={{
-                  width: `${
-                    totalTopicsInProfile > 0
-                      ? Math.round((completedInProfile / totalTopicsInProfile) * 100)
-                      : 0
-                  }%`,
-                }}
-              />
+              <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-l from-emerald-500 to-teal-500 transition-all duration-300"
+                  style={{
+                    width: `${
+                      totalTopicsInProfile > 0
+                        ? Math.round((completedInProfile / totalTopicsInProfile) * 100)
+                        : 0
+                    }%`,
+                  }}
+                />
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Search Subjects */}
           <div className="relative">

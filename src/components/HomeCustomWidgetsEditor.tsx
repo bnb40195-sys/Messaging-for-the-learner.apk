@@ -17,6 +17,7 @@ import {
   Trash2,
   Upload,
   X,
+  ZoomIn,
 } from 'lucide-react';
 import {
   compressImageToDataUrl,
@@ -28,6 +29,7 @@ import {
   HomeCustomWidget,
   HomeSupportOverride,
   normalizeExternalUrl,
+  sanitizeImageSrc,
 } from '../lib/customContent';
 import { AppSectionItem, HomeBlockConfig, HomeBlockId } from '../types/sections';
 
@@ -669,6 +671,7 @@ interface HomeCustomWidgetsListProps {
   isEditMode: boolean;
   cardBgClass: string;
   onOpenSite: (url: string) => void;
+  onPreviewImage?: (src: string, title?: string) => void;
   onEditWidget: (w: HomeCustomWidget) => void;
   onDeleteWidget: (id: string) => void;
   onMoveWidget: (id: string, dir: 'up' | 'down') => void;
@@ -680,6 +683,7 @@ export const HomeCustomWidgetsList: React.FC<HomeCustomWidgetsListProps> = ({
   isEditMode,
   cardBgClass,
   onOpenSite,
+  onPreviewImage,
   onEditWidget,
   onDeleteWidget,
   onMoveWidget,
@@ -719,41 +723,56 @@ export const HomeCustomWidgetsList: React.FC<HomeCustomWidgetsListProps> = ({
             </div>
           )}
 
-          {widget.type === 'image' && widget.imageUrl && (
-            <div className={`rounded-3xl border shadow-md overflow-hidden ${cardBgClass}`}>
-              <div
-                onClick={() => {
-                  if (widget.url) onOpenSite(widget.url);
-                }}
-                className={widget.url ? 'cursor-pointer group' : ''}
-              >
-                <img
-                  src={widget.imageUrl}
-                  alt={widget.title || 'صورة مضافة'}
-                  className="w-full max-h-96 object-cover bg-slate-100 dark:bg-slate-950"
-                />
-                {(widget.title || widget.body || widget.url) && (
-                  <div className="p-4 space-y-1">
-                    {widget.title && (
-                      <div className="flex items-center justify-between gap-2">
-                        <h3 className="text-sm font-black text-slate-900 dark:text-white">
-                          {widget.title}
-                        </h3>
-                        {widget.url && (
-                          <ArrowUpRight className="w-4 h-4 text-blue-600 dark:text-sky-400 shrink-0" />
-                        )}
-                      </div>
-                    )}
-                    {widget.body && (
-                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
-                        {widget.body}
-                      </p>
-                    )}
-                  </div>
-                )}
+          {widget.type === 'image' && (() => {
+            const safeSrc = sanitizeImageSrc(widget.imageUrl || '');
+            if (!safeSrc) return null;
+            const canZoom = !widget.url && Boolean(onPreviewImage);
+            return (
+              <div className={`rounded-3xl border shadow-md overflow-hidden ${cardBgClass}`}>
+                <div
+                  onClick={() => {
+                    if (widget.url) {
+                      onOpenSite(widget.url);
+                    } else if (onPreviewImage) {
+                      onPreviewImage(safeSrc, widget.title || 'صورة الشاشة الرئيسية');
+                    }
+                  }}
+                  className={widget.url || canZoom ? 'cursor-pointer group relative' : 'relative'}
+                >
+                  <img
+                    src={safeSrc}
+                    alt={widget.title || 'صورة مضافة'}
+                    className="w-full max-h-96 object-cover bg-slate-100 dark:bg-slate-950 transition-transform duration-300 group-hover:scale-[1.01]"
+                  />
+                  {canZoom && (
+                    <span className="absolute bottom-3 left-3 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900/75 text-white text-[11px] font-bold backdrop-blur-sm shadow-md">
+                      <ZoomIn className="w-3.5 h-3.5" />
+                      <span>معاينة مكبّرة</span>
+                    </span>
+                  )}
+                  {(widget.title || widget.body || widget.url) && (
+                    <div className="p-4 space-y-1">
+                      {widget.title && (
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                            {widget.title}
+                          </h3>
+                          {widget.url && (
+                            <ArrowUpRight className="w-4 h-4 text-blue-600 dark:text-sky-400 shrink-0" />
+                          )}
+                        </div>
+                      )}
+                      {widget.body && (
+                        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+                          {widget.body}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {widget.type === 'url' && widget.url && (
             <button
@@ -940,6 +959,7 @@ export const CountdownEditModal: React.FC<CountdownEditModalProps> = ({
   const [desc, setDesc] = useState('');
   const [daysLabel, setDaysLabel] = useState('');
   const [targetDateIso, setTargetDateIso] = useState('2027-05-05');
+  const [syncWithCalendar, setSyncWithCalendar] = useState(true);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -947,6 +967,7 @@ export const CountdownEditModal: React.FC<CountdownEditModalProps> = ({
     setDesc(current?.desc ?? defaultDesc);
     setDaysLabel(current?.daysLabel ?? defaultDaysLabel);
     setTargetDateIso(current?.targetDateIso ?? '2027-05-05');
+    setSyncWithCalendar(current?.syncWithCalendar !== false);
   }, [isOpen, current, defaultTitle, defaultDesc, defaultDaysLabel]);
 
   if (!isOpen) return null;
@@ -957,7 +978,7 @@ export const CountdownEditModal: React.FC<CountdownEditModalProps> = ({
         <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
           <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
             <Calendar className="w-4 h-4 text-blue-600" />
-            <span>تعديل قسم العد التنازلي للامتحان</span>
+            <span>تعديل قسم العد التنازلي</span>
           </h3>
           <button
             type="button"
@@ -976,14 +997,46 @@ export const CountdownEditModal: React.FC<CountdownEditModalProps> = ({
               desc: desc.trim() || defaultDesc,
               daysLabel: daysLabel.trim() || defaultDaysLabel,
               targetDateIso: targetDateIso || '2027-05-05',
+              syncWithCalendar,
             });
             onClose();
           }}
           className="space-y-3 text-xs"
         >
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800">
+            <button
+              type="button"
+              onClick={() => setSyncWithCalendar(true)}
+              className={`py-2 rounded-xl text-[11px] font-black cursor-pointer transition-colors ${
+                syncWithCalendar
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              تلقائي حسب التقويمات
+            </button>
+            <button
+              type="button"
+              onClick={() => setSyncWithCalendar(false)}
+              className={`py-2 rounded-xl text-[11px] font-black cursor-pointer transition-colors ${
+                !syncWithCalendar
+                  ? 'bg-blue-600 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              تاريخ يدوي مخصص
+            </button>
+          </div>
+
+          {syncWithCalendar && (
+            <p className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 leading-relaxed">
+              يتبع العداد تلقائياً المحطة الجارية أو القادمة من رزنامة التقويمات التكوينية، وينتقل بعدها إلى تاريخ الامتحان المحدد أدناه.
+            </p>
+          )}
+
           <div>
             <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-              عنوان البطاقة:
+              عنوان البطاقة (للامتحان / الوضع اليدوي):
             </label>
             <input
               type="text"
@@ -996,7 +1049,7 @@ export const CountdownEditModal: React.FC<CountdownEditModalProps> = ({
 
           <div>
             <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-              وصف الموعد:
+              وصف الموعد (للامتحان / الوضع اليدوي):
             </label>
             <input
               type="text"
@@ -1230,6 +1283,32 @@ export const CalendarEditModal: React.FC<CalendarEditModalProps> = ({
                     placeholder="المدة"
                     className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
                   />
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      بداية العداد:
+                    </label>
+                    <input
+                      type="date"
+                      dir="ltr"
+                      value={m.startDateIso || ''}
+                      onChange={(e) => updateMilestone(idx, 'startDateIso', e.target.value)}
+                      className="w-full px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      نهاية العداد:
+                    </label>
+                    <input
+                      type="date"
+                      dir="ltr"
+                      value={m.endDateIso || ''}
+                      onChange={(e) => updateMilestone(idx, 'endDateIso', e.target.value)}
+                      className="w-full px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-900 dark:text-white"
+                    />
+                  </div>
                 </div>
               </div>
             ))}

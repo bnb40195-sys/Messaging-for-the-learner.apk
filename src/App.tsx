@@ -20,6 +20,7 @@ import {
   ImagePlus,
   User,
   MessageCircle,
+  ZoomIn,
 } from 'lucide-react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { DocumentsPage } from './components/DocumentsPage';
@@ -80,8 +81,10 @@ import {
   ButtonOverride,
   ButtonOverridesMap,
   compressImageToDataUrl,
+  computeCalendarCountdown,
   CustomSectionEntry,
   DEFAULT_CALENDAR_MILESTONES,
+  getMilestoneStatus,
   HeroOverride,
   HomeBlocksContentOverride,
   HomeCustomWidget,
@@ -94,6 +97,7 @@ import {
   loadSectionEntries,
   loadSectionHeaders,
   loadShowInlineAdminTools,
+  sanitizeImageSrc,
   saveButtonOrders,
   saveButtonOverrides,
   saveHeroOverride,
@@ -653,7 +657,17 @@ export default function App() {
     targetSectionLabel?: string;
     targetUrl?: string;
   } | null>(null);
+  const [previewImage, setPreviewImage] = useState<{ src: string; title: string } | null>(null);
   const liveToastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!previewImage) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewImage(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [previewImage]);
   const seenAnnouncementVersionsRef = useRef<Map<string, number> | null>(null);
 
   const showLiveToast = (
@@ -740,32 +754,14 @@ export default function App() {
     });
   };
 
-  const computeCountdownDays = (targetIso?: string) => {
-    const now = new Date();
-    const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    let examMidnight = new Date(2027, 4, 5).getTime(); // 5 May 2027 default
-    if (targetIso) {
-      const parts = targetIso.split('-').map(Number);
-      if (parts.length === 3 && !parts.some(Number.isNaN)) {
-        examMidnight = new Date(parts[0], parts[1] - 1, parts[2]).getTime();
-      }
-    }
-    return Math.max(0, Math.round((examMidnight - todayMidnight) / (1000 * 60 * 60 * 24)));
-  };
-
-  const [examCountdownDays, setExamCountdownDays] = useState(() =>
-    computeCountdownDays(homeBlocksContent.countdown?.targetDateIso)
-  );
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
-    const targetIso = homeBlocksContent.countdown?.targetDateIso;
-    const updateCountdown = () => {
-      setExamCountdownDays(computeCountdownDays(targetIso));
-    };
-    updateCountdown();
-    const interval = setInterval(updateCountdown, 60 * 1000);
-    return () => clearInterval(interval);
-  }, [homeBlocksContent.countdown?.targetDateIso]);
+    const interval = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 60 * 1000);
+    return () => window.clearInterval(interval);
+  }, []);
 
   useEffect(() => {
     const unsubAuth = onAuthStateChanged(auth, (user) => {
@@ -2099,6 +2095,9 @@ export default function App() {
                 isEditMode={isHomeEditMode}
                 cardBgClass={activeThemeConfig.cardBg}
                 onOpenSite={handleOpenExternalSite}
+                onPreviewImage={(src, title) =>
+                  setPreviewImage({ src, title: title || 'معاينة الصورة' })
+                }
                 onEditWidget={(w) =>
                   setHomeWidgetModal({
                     isOpen: true,
@@ -2153,13 +2152,30 @@ export default function App() {
                             <p className="text-xs sm:text-sm text-sky-100/95 mt-2 leading-relaxed whitespace-pre-line">
                               {heroOverride.subtitle || t.heroSubtitle}
                             </p>
-                            {heroOverride.imageUrl && (
-                              <img
-                                src={heroOverride.imageUrl}
-                                alt={heroOverride.title || t.heroTitle}
-                                className="mt-4 w-full max-h-60 object-cover rounded-2xl border border-white/20 shadow-md"
-                              />
-                            )}
+                            {(() => {
+                              const safeHeroImg = sanitizeImageSrc(heroOverride.imageUrl || '');
+                              if (!safeHeroImg) return null;
+                              const heroImgTitle = heroOverride.title || t.heroTitle;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPreviewImage({ src: safeHeroImg, title: heroImgTitle })
+                                  }
+                                  className="mt-4 relative group w-full rounded-2xl overflow-hidden border border-white/20 shadow-md cursor-pointer block"
+                                >
+                                  <img
+                                    src={safeHeroImg}
+                                    alt={heroImgTitle}
+                                    className="w-full max-h-60 object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+                                  />
+                                  <span className="absolute bottom-2.5 left-2.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-900/70 text-white text-[10px] font-bold backdrop-blur-sm">
+                                    <ZoomIn className="w-3 h-3" />
+                                    <span>معاينة مكبّرة</span>
+                                  </span>
+                                </button>
+                              );
+                            })()}
                           </div>
                         </div>
                       </div>
@@ -2167,34 +2183,108 @@ export default function App() {
                   }
 
                   if (block.id === 'countdown') {
+                    const useManual = countdownOv?.syncWithCalendar === false;
+                    const liveCountdown = computeCalendarCountdown(
+                      calendarMilestones,
+                      countdownOv?.targetDateIso,
+                      nowMs,
+                      {
+                        enabled: useManual,
+                        title: countdownOv?.title || t.countdownTitle,
+                        desc: countdownOv?.desc || t.countdownDesc,
+                      }
+                    );
+                    const badgeClass =
+                      liveCountdown.mode === 'active'
+                        ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
+                        : liveCountdown.mode === 'upcoming'
+                          ? 'bg-sky-500/20 border-sky-400/40 text-sky-200'
+                          : 'bg-amber-500/20 border-amber-400/40 text-amber-200';
+                    const dotClass =
+                      liveCountdown.mode === 'active'
+                        ? 'bg-emerald-400 animate-pulse'
+                        : liveCountdown.mode === 'upcoming'
+                          ? 'bg-sky-400'
+                          : 'bg-amber-400';
+                    const daysDisplay = Math.max(
+                      0,
+                      liveCountdown.days +
+                        (liveCountdown.hours > 0 ||
+                        liveCountdown.minutes > 0 ||
+                        liveCountdown.seconds > 0
+                          ? 1
+                          : 0)
+                    );
+                    const daysLabel =
+                      liveCountdown.mode === 'active'
+                        ? 'يوم متبقٍ على الانتهاء'
+                        : liveCountdown.mode === 'upcoming'
+                          ? 'يوم متبقٍ على الانطلاق'
+                          : 'يوم متبقٍ';
+
                     return (
                       <div key="countdown">
                         {editHeader}
-                        <div className="p-6 rounded-3xl bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 text-white border border-blue-400/30 shadow-xl shadow-slate-900/25 relative overflow-hidden">
+                        <div className="p-5 sm:p-6 rounded-3xl bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 text-white border border-blue-400/30 shadow-xl shadow-slate-900/25 relative overflow-hidden space-y-4">
                           <div className="absolute -top-20 -right-20 w-60 h-60 bg-blue-400/15 rounded-full blur-3xl pointer-events-none" />
                           <div className="absolute -bottom-20 -left-20 w-60 h-60 bg-sky-400/15 rounded-full blur-3xl pointer-events-none" />
 
-                          <div className="relative z-10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-5">
-                            <div>
-                              <h3 className="text-base sm:text-lg font-black text-white">
-                                {countdownOv?.title || t.countdownTitle}
+                          <div className="relative z-10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                            <div className="space-y-1.5 min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[10px] font-black ${badgeClass}`}
+                                >
+                                  <span className={`w-1.5 h-1.5 rounded-full ${dotClass}`} />
+                                  {liveCountdown.statusBadge}
+                                </span>
+                                {liveCountdown.activeCount > 1 && (
+                                  <span className="px-2 py-0.5 rounded-full bg-white/10 text-sky-100 text-[10px] font-bold">
+                                    +{liveCountdown.activeCount - 1} محطة جارية أخرى
+                                  </span>
+                                )}
+                              </div>
+                              <h3 className="text-base sm:text-lg font-black text-white leading-snug">
+                                {liveCountdown.label}
                               </h3>
-                              <p className="text-xs text-sky-200 mt-1 flex items-center gap-1.5">
+                              <p className="text-xs text-sky-200 flex items-center gap-1.5">
                                 <Calendar className="w-3.5 h-3.5 text-sky-300 shrink-0" />
-                                <span>{countdownOv?.desc || t.countdownDesc}</span>
+                                <span>{liveCountdown.dateRangeText}</span>
+                              </p>
+                              <p className="text-[11px] font-semibold text-slate-300">
+                                {liveCountdown.targetDescription}
                               </p>
                             </div>
 
-                            {/* Days Only Display */}
-                            <div className="w-full sm:w-auto min-w-[170px] px-7 py-5 rounded-2xl bg-white/10 backdrop-blur-md border border-white/15 text-center shrink-0">
-                              <span className="text-4xl sm:text-5xl font-black text-amber-300 font-mono tracking-tight block leading-none tabular-nums">
-                                {examCountdownDays}
-                              </span>
-                              <span className="text-xs font-extrabold text-sky-100 mt-2 block">
-                                {countdownOv?.daysLabel || t.daysRemaining}
-                              </span>
+                            {/* Days-Only Live Calendar Countdown */}
+                            <div className="w-full sm:w-auto flex items-center justify-center shrink-0">
+                              <div className="min-w-[136px] px-6 py-4 rounded-2xl bg-white/10 backdrop-blur-md border border-white/15 text-center shadow-inner">
+                                <span className="text-4xl sm:text-5xl font-black text-amber-300 font-mono leading-none block tabular-nums">
+                                  {daysDisplay}
+                                </span>
+                                <span className="text-[11px] font-extrabold text-sky-100 mt-2 block">
+                                  {daysLabel}
+                                </span>
+                              </div>
                             </div>
                           </div>
+
+                          {liveCountdown.mode === 'active' && (
+                            <div className="relative z-10 space-y-1.5">
+                              <div className="flex items-center justify-between text-[10px] font-bold text-sky-100/90">
+                                <span>نسبة انقضاء مدة التقويم الحالي: {liveCountdown.progressPercent}%</span>
+                                <span className="tabular-nums">
+                                  للامتحان النهائي: {liveCountdown.examDaysLeft} يوم
+                                </span>
+                              </div>
+                              <div className="h-1.5 rounded-full bg-white/15 overflow-hidden">
+                                <div
+                                  className="h-full bg-gradient-to-l from-amber-300 via-emerald-400 to-teal-400 transition-all duration-500"
+                                  style={{ width: `${liveCountdown.progressPercent}%` }}
+                                />
+                              </div>
+                            </div>
+                          )}
                         </div>
                       </div>
                     );
@@ -2227,6 +2317,30 @@ export default function App() {
                             </div>
                           </div>
 
+                          {/* Official Calendar Poster with Zoom Preview */}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewImage({
+                                src: '/assets/aistudio/IMG_20261112_233154_db1b8818.jpg',
+                                title:
+                                  calendarOv?.title ||
+                                  'رزنامة التقويمات التكوينية للمتعلمين عن بعد للسنة الدراسية 2026-2027',
+                              })
+                            }
+                            className="relative group w-full rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 shadow-sm cursor-pointer block"
+                          >
+                            <img
+                              src="/assets/aistudio/IMG_20261112_233154_db1b8818.jpg"
+                              alt="رزنامة التقويمات التكوينية للمتعلمين عن بعد 2026-2027"
+                              className="w-full max-h-80 object-contain bg-white dark:bg-slate-950 transition-transform duration-300 group-hover:scale-[1.015]"
+                            />
+                            <span className="absolute bottom-3 left-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900/75 text-white text-[11px] font-bold backdrop-blur-sm shadow-md">
+                              <ZoomIn className="w-3.5 h-3.5" />
+                              <span>معاينة مكبّرة</span>
+                            </span>
+                          </button>
+
                           <div className="space-y-3">
                             <h4 className="text-xs font-bold text-blue-700 dark:text-sky-300 flex items-center gap-1.5">
                               <Calendar className="w-4 h-4 text-blue-600 dark:text-sky-400" />
@@ -2238,19 +2352,34 @@ export default function App() {
 
                             <div className="grid grid-cols-1 gap-2.5">
                               {calendarMilestones.map((m, mIdx) => {
+                                const mStatus = getMilestoneStatus(m, nowMs);
+                                const isActiveNow = mStatus.state === 'active';
+                                const isEnded = mStatus.state === 'ended';
                                 const badgeColors = m.isPrimary
                                   ? 'bg-blue-600 text-white'
-                                  : mIdx % 2 === 0
+                                  : isActiveNow
                                     ? 'bg-emerald-600 text-white'
-                                    : 'bg-amber-500 text-white';
-                                const rowStyle = m.isPrimary
-                                  ? 'bg-blue-50/70 dark:bg-blue-950/30 border-blue-200/80 dark:border-blue-800/60'
-                                  : 'bg-slate-50 dark:bg-slate-950/60 border-slate-200/80 dark:border-slate-800';
+                                    : mIdx % 2 === 0
+                                      ? 'bg-emerald-600 text-white'
+                                      : 'bg-amber-500 text-white';
+                                const rowStyle = isActiveNow
+                                  ? 'bg-emerald-50/75 dark:bg-emerald-950/30 border-emerald-400/70 dark:border-emerald-700 ring-1 ring-emerald-400/30'
+                                  : m.isPrimary
+                                    ? 'bg-blue-50/70 dark:bg-blue-950/30 border-blue-200/80 dark:border-blue-800/60'
+                                    : isEnded
+                                      ? 'bg-slate-50/60 dark:bg-slate-950/40 border-slate-200/60 dark:border-slate-800/70 opacity-75'
+                                      : 'bg-slate-50 dark:bg-slate-950/60 border-slate-200/80 dark:border-slate-800';
                                 const durationStyle = m.isPrimary
                                   ? 'bg-blue-200/80 dark:bg-blue-900/60 text-blue-900 dark:text-sky-200'
                                   : mIdx % 2 === 0
                                     ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300'
                                     : 'bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300';
+                                const statusPillStyle =
+                                  mStatus.state === 'active'
+                                    ? 'bg-emerald-600 text-white'
+                                    : mStatus.state === 'upcoming'
+                                      ? 'bg-sky-100 dark:bg-sky-950/70 text-sky-800 dark:text-sky-300'
+                                      : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400';
 
                                 return (
                                   <div
@@ -2264,7 +2393,7 @@ export default function App() {
                                         {m.num}
                                       </span>
                                       <div>
-                                        <div className="flex items-center gap-2">
+                                        <div className="flex items-center gap-2 flex-wrap">
                                           <h5
                                             className={`text-xs font-extrabold ${
                                               m.isPrimary
@@ -2277,6 +2406,11 @@ export default function App() {
                                           {m.badgeText && (
                                             <span className="px-2 py-0.5 rounded-full bg-blue-600 text-white text-[9px] font-bold">
                                               {m.badgeText}
+                                            </span>
+                                          )}
+                                          {mStatus.badgeText && (
+                                            <span className={`px-2 py-0.5 rounded-full text-[9px] font-black ${statusPillStyle}`}>
+                                              {mStatus.badgeText}
                                             </span>
                                           )}
                                         </div>
@@ -2344,6 +2478,30 @@ export default function App() {
                               </p>
                             </div>
                           </div>
+
+                          {/* Official Support Announcement Poster with Zoom Preview */}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewImage({
+                                src: '/assets/aistudio/pedag_psy_d43e3690.jpeg',
+                                title:
+                                  supportOv?.title ||
+                                  'إعلان هام — انطلاق المرافقة البيداغوجية والنفسية 02 نوفمبر 2026',
+                              })
+                            }
+                            className="relative group w-full rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 shadow-sm cursor-pointer block"
+                          >
+                            <img
+                              src="/assets/aistudio/pedag_psy_d43e3690.jpeg"
+                              alt="إعلان انطلاق المرافقة البيداغوجية والنفسية 02 نوفمبر 2026"
+                              className="w-full max-h-80 object-contain bg-white dark:bg-slate-950 transition-transform duration-300 group-hover:scale-[1.015]"
+                            />
+                            <span className="absolute bottom-3 left-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900/75 text-white text-[11px] font-bold backdrop-blur-sm shadow-md">
+                              <ZoomIn className="w-3.5 h-3.5" />
+                              <span>معاينة مكبّرة</span>
+                            </span>
+                          </button>
 
                           {/* Pedagogical & Psychological support cards */}
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -3034,6 +3192,39 @@ export default function App() {
           >
             <X className="w-3.5 h-3.5" />
           </button>
+        </div>
+      )}
+
+      {/* Fullscreen Image Lightbox Preview */}
+      {previewImage && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={previewImage.title}
+          onClick={() => setPreviewImage(null)}
+          className="fixed inset-0 z-[80] bg-slate-950/90 backdrop-blur-md flex flex-col items-center justify-center p-4 animate-fadeIn"
+        >
+          <div className="w-full max-w-4xl flex items-center justify-between gap-3 mb-3 text-white">
+            <h3 className="text-xs sm:text-sm font-black truncate">{previewImage.title}</h3>
+            <button
+              type="button"
+              onClick={() => setPreviewImage(null)}
+              className="w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+              aria-label="إغلاق المعاينة"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-4xl max-h-[82vh] flex items-center justify-center rounded-2xl overflow-hidden bg-slate-900/60 border border-white/15 shadow-2xl"
+          >
+            <img
+              src={previewImage.src}
+              alt={previewImage.title}
+              className="max-w-full max-h-[82vh] object-contain"
+            />
+          </div>
         </div>
       )}
     </div>
