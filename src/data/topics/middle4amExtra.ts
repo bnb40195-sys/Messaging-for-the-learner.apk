@@ -35,7 +35,7 @@ function makeSubject(
 export const MIDDLE_4AM_EXTRA_SUBJECTS: SubjectTopicsBank[] = [
   makeSubject(
     'islamic',
-    'التربية الإسلامية (4 متوسط - BEM)',
+    'التربية الإسلامية (4 متوسط)',
     'from-emerald-700 to-green-600',
     'سورة النبأ، الإيمان باليوم الآخر والقضاء والقدر، الحج والعمرة، صلة الرحم، بر الوالدين، العقيدة، والسيرة النبوية (حجة الوداع وخطبتها).',
     [
@@ -75,7 +75,7 @@ export const MIDDLE_4AM_EXTRA_SUBJECTS: SubjectTopicsBank[] = [
   ),
   makeSubject(
     'civic',
-    'التربية المدنية (4 متوسط - BEM)',
+    'التربية المدنية (4 متوسط)',
     'from-blue-700 to-cyan-600',
     'السلطة القضائية والمحاكم، الصلح والوساطة، الدستور وحقوق الإنسان، المنظمات النقابية والجمعيات، والخدمة الوطنية.',
     [
@@ -115,7 +115,7 @@ export const MIDDLE_4AM_EXTRA_SUBJECTS: SubjectTopicsBank[] = [
   ),
   makeSubject(
     'french',
-    'اللغة الفرنسية (4 متوسط - BEM)',
+    'اللغة الفرنسية (4 متوسط)',
     'from-rose-600 to-orange-500',
     'Le texte argumentatif، la thèse et les arguments، les connecteurs، la subordonnée de cause/conséquence/but/opposition، et le discours rapporté.',
     [
@@ -155,7 +155,7 @@ export const MIDDLE_4AM_EXTRA_SUBJECTS: SubjectTopicsBank[] = [
   ),
   makeSubject(
     'english',
-    'اللغة الإنجليزية (4 متوسط - BEM)',
+    'اللغة الإنجليزية (4 متوسط)',
     'from-slate-700 to-slate-900',
     'Outstanding figures & landmarks، comparative/superlative، passive voice، past simple/continuous، conditional type 1، and discourse markers.',
     [

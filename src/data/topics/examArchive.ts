@@ -249,7 +249,7 @@ export function getExamArchiveTopics(profileId: string, subjectId: string, subje
       const tpl = table[year];
       return {
         id: `${subjectId}-exam-${year}`,
-        title: getYearLabel('BEM', year),
+        title: getYearLabel('4AM', year),
         summary: tpl.focus,
         prompt: tpl.prompt,
         solution: tpl.solution,

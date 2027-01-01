@@ -105,9 +105,8 @@ export const AppTopicsPage: React.FC<AppTopicsPageProps> = ({
 }) => {
   const editor = useSectionEditor(customization);
   const [progress, setProgress] = useState<TopicsProgressState>(() => loadProgress());
-  const [sectionMode, setSectionMode] = useState<'all' | 'bem' | 'bac'>(() => {
+  const [sectionMode, setSectionMode] = useState<'all' | 'bac'>(() => {
     const p = loadProgress().selectedProfileId;
-    if (p === '4am') return 'bem';
     if (p.startsWith('3as-')) return 'bac';
     return 'all';
   });
@@ -248,15 +247,13 @@ export const AppTopicsPage: React.FC<AppTopicsPageProps> = ({
     setRevealedSolutions({});
   };
 
-  const handleSwitchSectionMode = (mode: 'all' | 'bem' | 'bac') => {
+  const handleSwitchSectionMode = (mode: 'all' | 'bac') => {
     setSectionMode(mode);
     setActiveSubjectId(null);
     setSubjectSearch('');
     setYearFilter('all');
     setRevealedSolutions({});
-    if (mode === 'bem') {
-      setProgress((prev) => ({ ...prev, selectedProfileId: '4am' }));
-    } else if (mode === 'bac') {
+    if (mode === 'bac') {
       setProgress((prev) => ({ ...prev, selectedProfileId: lastBacProfileId || '3as-sci' }));
     }
   };
@@ -396,8 +393,8 @@ export const AppTopicsPage: React.FC<AppTopicsPageProps> = ({
       {/* Level / Stream / Specialty Selector View */}
       {!activeSubject ? (
         <>
-          {/* 3 Section Switcher Tabs: All Years / BEM / BAC */}
-          <div className="grid grid-cols-3 gap-1.5 p-1.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
+          {/* Section Switcher Tabs: All Years / BAC */}
+          <div className="grid grid-cols-2 gap-1.5 p-1.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
             <button
               type="button"
               onClick={() => handleSwitchSectionMode('all')}
@@ -413,19 +410,6 @@ export const AppTopicsPage: React.FC<AppTopicsPageProps> = ({
 
             <button
               type="button"
-              onClick={() => handleSwitchSectionMode('bem')}
-              className={`min-h-[42px] px-2 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-                sectionMode === 'bem'
-                  ? 'bg-gradient-to-l from-amber-500 to-orange-600 text-white shadow-xs'
-                  : 'text-slate-700 dark:text-slate-200 hover:bg-amber-50 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Award className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">قسم BEM</span>
-            </button>
-
-            <button
-              type="button"
               onClick={() => handleSwitchSectionMode('bac')}
               className={`min-h-[42px] px-2 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                 sectionMode === 'bac'
@@ -437,27 +421,6 @@ export const AppTopicsPage: React.FC<AppTopicsPageProps> = ({
               <span className="truncate">قسم BAC</span>
             </button>
           </div>
-
-          {sectionMode === 'bem' && (
-            <div className="p-4 rounded-3xl bg-gradient-to-l from-amber-500 to-orange-600 text-white shadow-sm flex items-center justify-between gap-3">
-              <div className="space-y-1 min-w-0">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="px-2 py-0.5 rounded-lg bg-white/20 text-[10px] font-black inline-block">
-                    شهادة التعليم المتوسط • 4AM BEM
-                  </span>
-                  <span className="px-2 py-0.5 rounded-lg bg-black/20 text-[10px] font-black inline-flex items-center gap-1">
-                    <Calendar className="w-3 h-3" />
-                    دورات 2021–2026
-                  </span>
-                </div>
-                <h2 className="text-sm sm:text-base font-black">تحضيرات ومواضيع BEM الرسمية</h2>
-                <p className="text-[11px] text-white/90 font-semibold">
-                  9 مواد • 10 مواضيع و20 سؤالاً تفاعلياً في كل مادة + دورات 2021–2026
-                </p>
-              </div>
-              <Award className="w-10 h-10 text-white/85 shrink-0" />
-            </div>
-          )}
 
           {sectionMode === 'bac' && (
             <div className="p-4 rounded-3xl bg-gradient-to-l from-rose-600 to-orange-600 text-white shadow-sm space-y-3">
